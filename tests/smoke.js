@@ -396,6 +396,12 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     await pV.context().close();
   }
 
+  // 게임 인식: 실제 실행 파일 이름 → 게임 (리니지W·2M 은 리니지 클래식과 다른 게임)
+  {
+    const gi = await page.evaluate(() => ['League of Legends.exe', 'VALORANT-Win64-Shipping.exe', 'TslGame.exe', 'Overwatch.exe', 'SuddenAttack.exe', 'fczf.exe', 'RobloxPlayerBeta.exe', 'MapleStory.exe', 'LOSTARK.exe', 'Lineage.exe', 'LineageW.exe', 'Lineage2M.exe'].map(x => window.__pcbang.gameIdOf(x)));
+    ok(gi.join() === 'lol,val,pubg,ow,sa,fco,rbx,maple,la,lin,,', '게임 인식: 실행 파일 10개 게임 + 리니지W·2M 제외 (' + gi.join() + ')');
+  }
+
   // PowerShell 스크립트 괄호·따옴표 짝 (주석 # 이 줄 중간에서 코드를 지워 문법 오류가 나는 실수 방지)
   {
     const fs = require('fs');

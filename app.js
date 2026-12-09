@@ -1801,7 +1801,7 @@ if (!Array.isArray(gtests)) gtests = [];
 var gtSel = null;
 function gameIdOf(app) {
   var a = String(app || '').toLowerCase();
-  var map = [[/league of legends/, 'lol'], [/valorant/, 'val'], [/tslgame|pubg/, 'pubg'], [/overwatch/, 'ow'], [/roblox/, 'rbx'], [/maplestory/, 'maple'], [/lostark/, 'la'], [/sudden/, 'sa'], [/fc ?online|fczf|fifa/, 'fco'], [/lineage/, 'lin']];
+  var map = [[/league of legends/, 'lol'], [/valorant/, 'val'], [/tslgame|pubg/, 'pubg'], [/overwatch/, 'ow'], [/roblox/, 'rbx'], [/maplestory/, 'maple'], [/lostark/, 'la'], [/sudden/, 'sa'], [/fc ?online|fczf|fifa/, 'fco'], [/^lineage(classic)?(\.exe)?$|^lin\.bin$/, 'lin']];
   for (var i = 0; i < map.length; i++) if (map[i][0].test(a)) return map[i][1];
   return null;
 }
@@ -2034,5 +2034,5 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 // 테스트·디버그용
 // 이전에 넣어 둔 실전 테스트(이 브라우저·매장 현황)도 실측 데이터로
 try { fpsAddTests(gtests); Object.keys(shop).forEach(function (k) { fpsAddTests((shop[k] && shop[k].games) || []); }); } catch (e) {}
-window.__pcbang = { igpuFromCpu: igpuFromCpu, matchGpu: matchGpu, matchCpu: matchCpu, cleanRenderer: cleanRenderer, judge: judge, drvText: drvText, fpsLabel: fpsLabel, levelOf: levelOf, fpsLookup: fpsLookup, fpsDb: function () { return fpsdb; }, fixSearch: fixSearch, problems: problems, chkHz: function (d, nat) { return CHK.filter(function (c) { return c.id === 'hz'; })[0].auto(d, nat); }, spec: spec, decodeNative: decodeNative, S: S };
+window.__pcbang = { igpuFromCpu: igpuFromCpu, matchGpu: matchGpu, matchCpu: matchCpu, cleanRenderer: cleanRenderer, judge: judge, gameIdOf: gameIdOf, drvText: drvText, fpsLabel: fpsLabel, levelOf: levelOf, fpsLookup: fpsLookup, fpsDb: function () { return fpsdb; }, fixSearch: fixSearch, problems: problems, chkHz: function (d, nat) { return CHK.filter(function (c) { return c.id === 'hz'; })[0].auto(d, nat); }, spec: spec, decodeNative: decodeNative, S: S };
 })();
