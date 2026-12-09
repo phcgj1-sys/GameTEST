@@ -7,10 +7,12 @@
 #   -Seat 23                  좌석 번호 (없으면 컴퓨터 이름 끝의 숫자: PC-023 -> 23)
 #   -Share \\SERVER\pcbang    결과를 이 폴더에도 seat-23.txt 로 저장 (사장님이 모든 좌석 결과를 모을 때)
 #   이 파일 옆 pc-check.config 에 share=\\SERVER\pcbang 한 줄을 써 두어도 됩니다.
+#   -NoGui                    창 화면 없이 콘솔로만 진행
 
 param(
   [string]$Seat = '',
-  [string]$Share = ''
+  [string]$Share = '',
+  [switch]$NoGui
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -18,7 +20,68 @@ $ProgressPreference = 'SilentlyContinue'
 try { if ([Console]::OutputEncoding.CodePage -ne 949 -and [Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage -eq 949) { [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(949) } } catch {}
 Remove-TypeData System.Array -ErrorAction SilentlyContinue
 
-function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Write-Host $t } }
+function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Write-Host $t }; if ($script:pf) { UiLog ([string]$t) } }
+
+# ---------- 창 화면(GUI) ----------
+# 윈도우 기본 WinForms 사용(설치 필요 없음). 창을 못 띄우면 기존 콘솔 방식으로 진행
+$gui = $false
+if (-not $NoGui) { try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; [System.Windows.Forms.Application]::EnableVisualStyles(); $gui = $true } catch { $gui = $false } }
+$uiFont = $null; $uiBig = $null
+if ($gui) { $uiFont = New-Object System.Drawing.Font('Malgun Gothic', 10); $uiBig = New-Object System.Drawing.Font('Malgun Gothic', 14, [System.Drawing.FontStyle]::Bold) }
+$script:pf = $null; $script:pPhase = $null; $script:pBar = $null; $script:pLog = $null
+function UiLabel($form, $text, $x, $y, $w, $h) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.SetBounds($x, $y, $w, $h); $form.Controls.Add($l); return $l }
+function UiButton($form, $text, $x, $y, $w) { $b = New-Object System.Windows.Forms.Button; $b.Text = $text; $b.SetBounds($x, $y, $w, 34); $form.Controls.Add($b); return $b }
+# 진행 창: 단계 제목([3/9] ...)은 위에 크게, 나머지 줄은 기록 칸에 쌓음
+function UiLog($line) {
+  try {
+    if ($script:pf.IsDisposed) { $script:pf = $null; return }
+    if ($line -match '^\[(\d)/9\]\s*(.+)$') { $script:pPhase.Text = ('{0}/9  {1}' -f $matches[1], $matches[2]); $script:pBar.Value = [int]([int]$matches[1] * 100 / 9) }
+    if ($line -notmatch '^=+$') { $script:pLog.AppendText($line.TrimEnd() + "`r`n") }
+    [System.Windows.Forms.Application]::DoEvents()
+  } catch {}
+}
+# 기다리는 동안에도 창이 멈추지 않게 메시지를 처리하며 쉼
+function Nap($ms) {
+  if (-not $script:pf) { Start-Sleep -Milliseconds $ms; return }
+  $end = [DateTime]::Now.AddMilliseconds($ms)
+  do { [System.Windows.Forms.Application]::DoEvents(); $left = ($end - [DateTime]::Now).TotalMilliseconds; if ($left -gt 0) { Start-Sleep -Milliseconds ([int][math]::Min(40, $left)) } } while ([DateTime]::Now -lt $end)
+}
+function ShowProgress($sub) {
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'PC방 게임 점검 - 점검 중'; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.Font = $uiFont
+  $f.ClientSize = New-Object System.Drawing.Size(560, 400)
+  $script:pPhase = UiLabel $f '준비 중...' 18 12 530 30; $script:pPhase.Font = $uiBig
+  [void](UiLabel $f $sub 18 44 530 22)
+  $script:pBar = New-Object System.Windows.Forms.ProgressBar; $script:pBar.SetBounds(18, 70, 524, 20); $script:pBar.Minimum = 0; $script:pBar.Maximum = 100; $f.Controls.Add($script:pBar)
+  $script:pLog = New-Object System.Windows.Forms.TextBox; $script:pLog.Multiline = $true; $script:pLog.ReadOnly = $true; $script:pLog.ScrollBars = 'Vertical'
+  $script:pLog.Font = New-Object System.Drawing.Font('Malgun Gothic', 9); $script:pLog.SetBounds(18, 100, 524, 284); $f.Controls.Add($script:pLog)
+  $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+  $script:pf = $f
+}
+function ShowResult($warnList, $okList, $notes, $code, $filePath) {
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'PC방 게임 점검 - 결과'; $f.StartPosition = 'CenterScreen'; $f.Font = $uiFont; $f.TopMost = $true
+  $f.ClientSize = New-Object System.Drawing.Size(620, 580); $f.MinimumSize = New-Object System.Drawing.Size(520, 420)
+  $big = UiLabel $f '' 18 12 580 32; $big.Font = $uiBig
+  if ($warnList.Count) { $big.Text = ('손볼 곳 {0}개' -f $warnList.Count); $big.ForeColor = [System.Drawing.Color]::DarkOrange }
+  else { $big.Text = '특별히 손볼 곳이 없어요'; $big.ForeColor = [System.Drawing.Color]::SeaGreen }
+  $lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.HeaderStyle = 'None'; $lv.ShowItemToolTips = $true
+  $lv.SetBounds(18, 50, 584, 380); $lv.Anchor = 'Top, Bottom, Left, Right'; [void]$lv.Columns.Add('', 2000)
+  foreach ($w in $warnList) { $it = New-Object System.Windows.Forms.ListViewItem(('▲ ' + $w)); $it.ForeColor = [System.Drawing.Color]::DarkOrange; $it.ToolTipText = [string]$w; [void]$lv.Items.Add($it) }
+  foreach ($k in $okList) { $it = New-Object System.Windows.Forms.ListViewItem(('○ ' + $k)); $it.ForeColor = [System.Drawing.Color]::SeaGreen; $it.ToolTipText = [string]$k; [void]$lv.Items.Add($it) }
+  $f.Controls.Add($lv)
+  $nt = UiLabel $f (($notes -join "`r`n")) 18 436 584 54; $nt.Anchor = 'Bottom, Left, Right'
+  $msg = UiLabel $f '' 18 540 400 24; $msg.Anchor = 'Bottom, Left'
+  $b1 = UiButton $f '결과 코드 복사' 18 498 130; $b1.Anchor = 'Bottom, Left'
+  $b1.Add_Click({ try { Set-Clipboard -Value $code -ErrorAction Stop; $msg.Text = '복사했어요. 웹 앱 [내 사양] 탭에 붙여넣으세요.' } catch { try { $code | clip.exe; $msg.Text = '복사했어요.' } catch { $msg.Text = '복사하지 못했어요.' } } }.GetNewClosure())
+  $b2 = UiButton $f '결과 파일 위치' 154 498 130; $b2.Anchor = 'Bottom, Left'
+  $b2.Add_Click({ if ($filePath -and (Test-Path -LiteralPath $filePath)) { Start-Process explorer.exe ('/select,"{0}"' -f $filePath) } else { $msg.Text = '결과 파일이 없어요.' } }.GetNewClosure())
+  $web = Join-Path $base 'index.html'
+  $b3 = UiButton $f '웹 앱 열기' 290 498 110; $b3.Anchor = 'Bottom, Left'
+  $b3.Add_Click({ if (Test-Path -LiteralPath $web) { Start-Process $web } else { $msg.Text = '이 폴더에 index.html(웹 앱)이 없어요.' } }.GetNewClosure())
+  $b4 = UiButton $f '닫기' 502 498 100; $b4.Anchor = 'Bottom, Right'; $b4.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.AcceptButton = $b4
+  [void]$f.ShowDialog(); $f.Dispose()
+}
 function Round1($v) { if ($null -eq $v) { return $null } return [math]::Round([double]$v, 1) }
 # 레지스트리 값(바이트 배열 / 부호 있는 DWORD)을 바이트 수로
 function RegBytes($v) {
@@ -138,6 +201,7 @@ Say '==============================================' Cyan
 Say '  PC방 게임 점검 - 윈도우 점검 프로그램' Cyan
 Say '==============================================' Cyan
 Say '약 45초 걸립니다. 창을 닫지 마세요.'
+if ($gui) { $subTxt = ('컴퓨터 이름: {0}' -f $computer); if ($null -ne $seatVal) { $subTxt = ('좌석 {0}  (컴퓨터 이름: {1})  · 약 45초 걸려요' -f $seatVal, $computer) }; try { ShowProgress $subTxt } catch { $gui = $false; $script:pf = $null } }
 if ($null -ne $seatVal) { Say ("좌석: {0}  (컴퓨터 이름: {1})" -f $seatVal, $computer) } else { Say ("컴퓨터 이름: {0}" -f $computer) }
 Say ''
 
@@ -161,7 +225,7 @@ try {
     try { if ($p.Id -ne $PID -and $p.Id -ne 0 -and $null -ne $p.CPU) { $snapA[$p.Id] = @([double]$p.CPU, $p.ProcessName) } } catch {}
   }
   $swP = [System.Diagnostics.Stopwatch]::StartNew()
-  Start-Sleep -Milliseconds 2000
+  Nap 2000
   $secs = $swP.Elapsed.TotalSeconds
   $byName = @{}
   foreach ($p in @(Get-Process)) {
@@ -671,7 +735,7 @@ foreach ($t in $targets) {
   for ($i = 0; $i -lt 20; $i++) {
     try { $r = $pinger.Send($t[1], 1000); if ($r.Status -eq 'Success') { [void]$rtts.Add([double]$r.RoundtripTime) } } catch {}
     if ($i -eq 4 -and $rtts.Count -eq 0) { $i++; break }
-    Start-Sleep -Milliseconds 50
+    Nap 50
   }
   $sent = $i
   $recv = $rtts.Count
@@ -721,7 +785,7 @@ foreach ($h in $hosts) {
       } catch { if ($i -gt 0) { $o.fail++ } } finally { $c.Close() }
       # 처음 3번 모두 실패하면 그 서버는 막힌 것으로 보고 넘어감(오래 멈추지 않게)
       if ($i -ge 2 -and $times.Count -eq 0) { $o.fail = 5; break }
-      Start-Sleep -Milliseconds 80
+      Nap 80
     }
   } else { $o.fail = 5 }
   if ($times.Count) {
@@ -855,5 +919,15 @@ if ($Share) {
 Say '  웹 앱 [내 사양] 탭 -> 결과 붙여넣기 칸에 Ctrl+V 하세요.'
 Say '==============================================' Cyan
 Say ''
+if ($gui) {
+  try { if ($script:pf -and -not $script:pf.IsDisposed) { $script:pf.Close(); $script:pf.Dispose() } } catch {}
+  $script:pf = $null
+  $notes = @()
+  if ($copied) { $notes += '결과 코드를 클립보드에 복사했어요. 웹 앱 [내 사양] 탭 → 결과 붙여넣기 칸에 Ctrl+V 하세요.' } else { $notes += '클립보드 복사 실패: [결과 코드 복사]를 다시 누르거나 결과 파일을 여세요.' }
+  if ($saved) { $notes += ('파일: {0}' -f $outFile) }
+  if ($Share) { if ($shareMsg -and -not ([string]$shareMsg).StartsWith('ERR:')) { $notes += ('공유 폴더에도 저장: {0}' -f $shareMsg) } else { $notes += ('공유 폴더 저장 실패 ({0})' -f $Share) } }
+  $rf = $null; if ($saved) { $rf = $outFile }
+  try { ShowResult @($warns) @($oks) $notes $code $rf } catch { Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
+}
 # 응답 없는 공유 폴더 작업이 남아 있으면 창이 닫히지 않을 수 있어 바로 종료
 if ($timedOutJobs) { [Environment]::Exit(0) }
