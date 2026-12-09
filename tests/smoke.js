@@ -385,6 +385,17 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     await pD.context().close();
   }
 
+  // 실측 FPS: VRAM 만 다른 모델(RTX 3060 8GB/12GB) — nvidia-smi VRAM 으로 정확한 모델 기록, 없으면 같은 계열로 찾기
+  {
+    const pV = await (await browser.newContext()).newPage(); pV.on('pageerror', e => errs.push(e.message));
+    await pV.goto(URL + '#game'); await pV.waitForTimeout(200);
+    await pV.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, 'PCBANGG1:' + b64({ v: 1, kind: 'game', seat: 1, time: '2026-12-09 14:01', app: 'TslGame.exe', gpuName: 'NVIDIA GeForce RTX 3060', cpuName: 'Intel(R) Core(TM) i5-12400F', resH: 1080, fps: { avg: 150, low1: 90 }, cpu: {}, gpu: { vramTotal: 8188 }, tl: {} }));
+    await pV.waitForTimeout(200);
+    const v = await pV.evaluate(() => { const P = window.__pcbang; const sp = n => ({ gpu: P.matchGpu(n), cpu: P.matchCpu('i5-12400') }); const a = P.fpsLookup('pubg', sp('RTX 3060 8GB'), '1080'), c = P.fpsLookup('pubg', sp('RTX 3060'), '1080'); return [P.fpsDb()[0].gpu, a && a.exact, c && c.family]; });
+    ok(v.join() === 'RTX 3060 8GB,true,true', '실측 FPS: RTX 3060 8GB 정확히 기록, 12GB PC 는 같은 계열로 표시 (' + v.join() + ')');
+    await pV.context().close();
+  }
+
   // PowerShell 스크립트 괄호·따옴표 짝 (주석 # 이 줄 중간에서 코드를 지워 문법 오류가 나는 실수 방지)
   {
     const fs = require('fs');

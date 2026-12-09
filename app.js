@@ -1736,7 +1736,9 @@ var fpsdb = (function () { var x = store.get(FPSDB_KEY, []); return Array.isArra
 function resKeyOf(h) { return h >= 2000 ? '2160' : h >= 1400 ? '1440' : h ? '1080' : ''; }
 function fpsRec(g) {
   if (!g || !g.fps || !(g.fps.avg > 0)) return null;
-  var gm = matchGpu(g.gpuName || ''), cm = matchCpu(g.cpuName || '');
+  // 윈도우는 RTX 3060 8GB/12GB 를 같은 이름으로 보여 주므로 nvidia-smi 가 잰 VRAM 총량으로 정확한 모델을 고름
+  var vg = g.gpu && g.gpu.vramTotal ? Math.round(g.gpu.vramTotal / 1024) : 0;
+  var gm = (vg ? matchGpu((g.gpuName || '') + ' ' + vg + 'GB') : null) || matchGpu(g.gpuName || ''), cm = matchCpu(g.cpuName || '');
   return { id: String(gtId(g)).slice(0, 160), game: gameIdOf(g.app), app: String(g.app || '').slice(0, 60), gpu: gm ? gm.name : String(g.gpuName || '').slice(0, 60), cpu: cm ? cm.name : String(g.cpuName || '').slice(0, 60),
     res: resKeyOf(g.resH), avg: Math.round(g.fps.avg), low1: g.fps.low1 > 0 ? Math.round(g.fps.low1) : null, hz: g.hz || null, t: String(g.time || '').slice(0, 20), s: g.durationS || null };
 }
@@ -1759,11 +1761,14 @@ var fpsMed = function (a) { a = a.filter(function (x) { return x > 0; }); return
 // 이 PC(그래픽·CPU)의 실측: 같은 그래픽+같은 CPU 를 먼저, 없으면 같은 그래픽(CPU 다름). 해상도가 맞는 기록이 있으면 그것만.
 function fpsLookup(gameId, sp, res, exceptId) {
   if (!sp || !sp.gpu) return null;
-  var pool = fpsdb.filter(function (r) { return r.game === gameId && r.gpu === sp.gpu.name && r.id !== exceptId; });
+  // 같은 그래픽카드 모델 → 없으면 VRAM 만 다른 같은 계열(RTX 3060 8GB ↔ 12GB 등, 표시에 '같은 계열'로 알림)
+  var fam = function (n) { return String(n || '').replace(/ \d+GB$/, ''); };
+  var pool = fpsdb.filter(function (r) { return r.game === gameId && r.gpu === sp.gpu.name && r.id !== exceptId; }), family = false;
+  if (!pool.length) { pool = fpsdb.filter(function (r) { return r.game === gameId && fam(r.gpu) === fam(sp.gpu.name) && r.id !== exceptId; }); family = pool.length > 0; }
   if (res) { var pr = pool.filter(function (r) { return r.res === res; }); if (pr.length) pool = pr; }
   var exact = sp.cpu ? pool.filter(function (r) { return r.cpu === sp.cpu.name; }) : [];
   var use = exact.length ? exact : pool; if (!use.length) return null;
-  return { n: use.length, exact: exact.length > 0, avg: fpsMed(use.map(function (r) { return r.avg; })), low1: fpsMed(use.map(function (r) { return r.low1; })), cpus: use.map(function (r) { return r.cpu; }).filter(function (v, i, a) { return a.indexOf(v) === i; }) };
+  return { n: use.length, exact: exact.length > 0 && !family, family: family, gpus: use.map(function (r) { return r.gpu; }).filter(function (v, i, a) { return a.indexOf(v) === i; }), avg: fpsMed(use.map(function (r) { return r.avg; })), low1: fpsMed(use.map(function (r) { return r.low1; })), cpus: use.map(function (r) { return r.cpu; }).filter(function (v, i, a) { return a.indexOf(v) === i; }) };
 }
 function renderFpsDb() {
   var tb = $('#fpsDbTbl tbody'); if (!tb) return;
@@ -1780,7 +1785,7 @@ function fpsCell(gameId, sp, tgt) {
   var m = fpsLookup(gameId, sp, S.opt.res);
   if (!m) return '<span class="muted">실측 없음</span>';
   var fl = fpsLabel(m.avg, tgt);
-  return '실측 ' + fmt(m.avg) + (m.low1 ? ' <span class="xs muted">(1% ' + fmt(m.low1) + ')</span>' : '') + ' <span class="pill ' + fl[0] + '">' + fl[1] + '</span>' + ' <span class="xs muted">' + m.n + '회' + (m.exact ? '' : '·CPU 다름') + '</span>';
+  return '실측 ' + fmt(m.avg) + (m.low1 ? ' <span class="xs muted">(1% ' + fmt(m.low1) + ')</span>' : '') + ' <span class="pill ' + fl[0] + '">' + fl[1] + '</span>' + ' <span class="xs muted">' + m.n + '회' + (m.family ? '·같은 계열' : m.exact ? '' : '·CPU 다름') + '</span>';
 }
 function fpsCardHtml(gameId, sp, tgt) {
   var m = fpsLookup(gameId, sp, S.opt.res);
@@ -1788,7 +1793,7 @@ function fpsCardHtml(gameId, sp, tgt) {
   var fl = fpsLabel(m.avg, tgt);
   return '<div class="fps"><b>' + fmt(m.avg) + '</b><span class="muted small">fps 실측 중간값</span><span class="pill ' + fl[0] + '">' + fl[1] + '</span></div>' +
     (m.low1 ? '<div class="small">1% 최저 ' + fmt(m.low1) + 'fps</div>' : '') +
-    '<div class="xs muted">' + (m.exact ? '같은 그래픽카드+CPU 실전 테스트 ' + m.n + '회' : '같은 그래픽카드 실전 테스트 ' + m.n + '회 (CPU: ' + esc(m.cpus.slice(0, 3).join(', ')) + ')') + '</div>';
+    '<div class="xs muted">' + (m.family ? '같은 계열 그래픽카드(' + esc(m.gpus.join(', ')) + ') 실전 테스트 ' + m.n + '회 — VRAM 이 달라 조금 다를 수 있어요' : m.exact ? '같은 그래픽카드+CPU 실전 테스트 ' + m.n + '회' : '같은 그래픽카드 실전 테스트 ' + m.n + '회 (CPU: ' + esc(m.cpus.slice(0, 3).join(', ')) + ')') + '</div>';
 }
 
 var gtests = store.get(GT_KEY, []);
