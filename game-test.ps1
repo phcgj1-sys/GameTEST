@@ -114,7 +114,7 @@ foreach ($cand in @((Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).S
 # ---------- 게이트웨이 ----------
 $gateway = $null
 try {
-  $rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Sort-Object { $_.RouteMetric + [int](Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric } | Select-Object -First 1
+  $rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction Stop | Sort-Object { $_.RouteMetric + [int](Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric } | Select-Object -First 1
   if ($rt -and $rt.NextHop -match '^\d+\.\d+\.\d+\.\d+$' -and $rt.NextHop -ne '0.0.0.0') { $gateway = $rt.NextHop }
 } catch {}
 if (-not $gateway) {
@@ -147,16 +147,16 @@ $nvProc = $null; $nvInfo = $null; $rsnField = $null
 if ($smi) {
   # 그래픽카드 고정 정보(이름·드라이버·VRAM 총량·전력 한도·PCIe 최대)
   try {
-    $si = @(& $smi '--query-gpu=name,driver_version,memory.total,power.limit,pcie.link.gen.max,pcie.link.width.max' '--format=csv,noheader,nounits' 2>$null)
+    $si = @(& $smi '-i' '0' '--query-gpu=name,driver_version,memory.total,power.limit,pcie.link.gen.max,pcie.link.width.max' '--format=csv,noheader,nounits' 2>$null)
     if ($LASTEXITCODE -eq 0 -and $si.Count) { $sf = @(([string]$si[0]).Split(',') | ForEach-Object { $_.Trim() }); if ($sf.Count -ge 6) { $nvInfo = @{ name = $sf[0]; driver = $sf[1]; vramTotal = $sf[2]; powerLimit = $sf[3]; pcieGenMax = $sf[4]; pcieWidthMax = $sf[5] } } }
   } catch {}
   # 클럭 제한 이유: 새 드라이버는 clocks_event_reasons, 옛 드라이버는 clocks_throttle_reasons (없는 이름을 넣으면 전체 기록이 실패하므로 먼저 확인)
   foreach ($cand in @('clocks_event_reasons.active', 'clocks_throttle_reasons.active')) {
-    try { $o = @(& $smi ('--query-gpu=' + $cand) '--format=csv,noheader' 2>$null); if ($LASTEXITCODE -eq 0 -and ([string]$o[0]) -match '0x[0-9a-fA-F]+') { $rsnField = $cand; break } } catch {}
+    try { $o = @(& $smi '-i' '0' ('--query-gpu=' + $cand) '--format=csv,noheader' 2>$null); if ($LASTEXITCODE -eq 0 -and ([string]$o[0]) -match '0x[0-9a-fA-F]+') { $rsnField = $cand; break } } catch {}
   }
   $q = 'temperature.gpu,utilization.gpu,clocks.sm,power.draw,fan.speed,memory.used,clocks.mem,pstate'
   if ($rsnField) { $q += ',' + $rsnField }
-  try { $nvProc = Start-Process -FilePath $smi -ArgumentList @(('--query-gpu=' + $q), '--format=csv,noheader,nounits', '-l', '1', '-f', ('"{0}"' -f $nvCsv)) -WindowStyle Hidden -PassThru -ErrorAction Stop } catch { $nvProc = $null }
+  try { $nvProc = Start-Process -FilePath $smi -ArgumentList @('-i', '0', ('--query-gpu=' + $q), '--format=csv,noheader,nounits', '-l', '1', '-f', ('"{0}"' -f $nvCsv)) -WindowStyle Hidden -PassThru -ErrorAction Stop } catch { $nvProc = $null }
 }
 
 $tl = New-Object System.Collections.ArrayList
@@ -223,7 +223,7 @@ Say '측정 끝. 결과를 정리하는 중...' Yellow
 
 if ($pmProc) { try { Wait-Process -Id $pmProc.Id -Timeout 15 -ErrorAction Stop } catch { try { Stop-Process -Id $pmProc.Id -Force } catch {} } }
 $pcieNow = $null
-if ($smi) { try { $pc = @(& $smi '--query-gpu=pcie.link.gen.current,pcie.link.width.current' '--format=csv,noheader,nounits' 2>$null); if ($LASTEXITCODE -eq 0 -and $pc.Count) { $pf = @(([string]$pc[0]).Split(',') | ForEach-Object { $_.Trim() }); if ($pf.Count -ge 2) { $pcieNow = @{ gen = $pf[0]; width = $pf[1] } } } } catch {} }
+if ($smi) { try { $pc = @(& $smi '-i' '0' '--query-gpu=pcie.link.gen.current,pcie.link.width.current' '--format=csv,noheader,nounits' 2>$null); if ($LASTEXITCODE -eq 0 -and $pc.Count) { $pf = @(([string]$pc[0]).Split(',') | ForEach-Object { $_.Trim() }); if ($pf.Count -ge 2) { $pcieNow = @{ gen = $pf[0]; width = $pf[1] } } } } catch {} }
 if ($nvProc) { try { Stop-Process -Id $nvProc.Id -Force } catch {}; try { Wait-Process -Id $nvProc.Id -Timeout 3 } catch {} }
 try { $pingGw.Dispose(); $pingEx.Dispose(); $pingGs.Dispose() } catch {}
 
@@ -305,15 +305,11 @@ if (Test-Path $nvCsv) {
   foreach ($ln in (Get-Content $nvCsv)) {
     $f = @($ln.Split(',') | ForEach-Object { $_.Trim() })
     if ($f.Count -ge 5) {
-      $v = 0.0
-      if ([double]::TryParse($f[0], $flt, $inv, [ref]$v)) { $nvT += $v }
-      if ([double]::TryParse($f[1], $flt, $inv, [ref]$v)) { $nvU += $v }
-      if ([double]::TryParse($f[2], $flt, $inv, [ref]$v)) { $nvC += $v }
-      if ([double]::TryParse($f[3], $flt, $inv, [ref]$v)) { $nvP += $v }
-      if ([double]::TryParse($f[4], $flt, $inv, [ref]$v)) { $nvF += $v }
+      # [N/A](지원 안 하는 값)여도 그 초는 빈 칸($null)으로 넣어 FPS 그래프와 시간축이 어긋나지 않게 (평균·최대는 빈 칸을 빼고 계산)
+      $num = { param($s) $v = 0.0; if ([double]::TryParse($s, $flt, $inv, [ref]$v)) { $v } else { $null } }
+      $nvT += ,(& $num $f[0]); $nvU += ,(& $num $f[1]); $nvC += ,(& $num $f[2]); $nvP += ,(& $num $f[3]); $nvF += ,(& $num $f[4])
       if ($f.Count -ge 8) {
-        if ([double]::TryParse($f[5], $flt, $inv, [ref]$v)) { $nvM += $v }
-        if ([double]::TryParse($f[6], $flt, $inv, [ref]$v)) { $nvMc += $v }
+        $nvM += ,(& $num $f[5]); $nvMc += ,(& $num $f[6])
         if ($f[7] -match '^P\d+$') { $nvPs += $f[7] }
       }
       # 클럭 제한 이유 비트: 0x4 전력 한도(SW Power Cap), 0x20·0x40 발열, 0x8·0x80 하드웨어 감속(전원부·파워 이상)
@@ -330,7 +326,7 @@ if (Test-Path $nvCsv) {
 
 # ---------- 요약 ----------
 $cpuA = @($tl | ForEach-Object { $_.cpu }); $coreA = @($tl | ForEach-Object { $_.core }); $gpuA = @($tl | ForEach-Object { $_.gpu }); $memA = @($tl | ForEach-Object { $_.mem })
-if ($nvU.Count) { $gpuUse = $nvU } else { $gpuUse = $gpuA }
+if (@($nvU | Where-Object { $null -ne $_ }).Count) { $gpuUse = $nvU } else { $gpuUse = $gpuA }
 function PingSum($vals) {
   $all = @($vals | Where-Object { $null -ne $_ })
   if (-not $all.Count) { return $null }
@@ -352,14 +348,14 @@ $cpuName = $null; try { $cpuName = ((Get-CimInstance Win32_Processor | Select-Ob
 $ramGB = $null; try { $ramGB = [math]::Round(((Get-CimInstance Win32_PhysicalMemory | Measure-Object -Property Capacity -Sum).Sum) / 1GB) } catch {}
 
 $gpu = [ordered]@{ utilAvg = (Avg $gpuUse); utilMax = (Mx $gpuUse) }
-if ($nvT.Count) {
+if (@($nvT | Where-Object { $null -ne $_ }).Count) {
   $gpu.tempAvg = Avg $nvT; $gpu.tempMax = Mx $nvT; $gpu.powerAvg = Avg $nvP; $gpu.fanMax = Mx $nvF
   $third = [math]::Max(1, [int][math]::Floor($nvC.Count / 3))
   if ($nvC.Count -ge 6) { $gpu.clockStart = Avg ($nvC[0..($third - 1)]); $gpu.clockEnd = Avg ($nvC[($nvC.Count - $third)..($nvC.Count - 1)]) }
   $gpu.powerMax = Mx $nvP
 }
-if ($nvM.Count) { $gpu.vramUsedMax = [int](Mx $nvM); $gpu.vramUsedAvg = [int](Avg $nvM) }
-if ($nvMc.Count) { $gpu.memClockAvg = [int](Avg $nvMc) }
+if (@($nvM | Where-Object { $null -ne $_ }).Count) { $gpu.vramUsedMax = [int](Mx $nvM); $gpu.vramUsedAvg = [int](Avg $nvM) }
+if (@($nvMc | Where-Object { $null -ne $_ }).Count) { $gpu.memClockAvg = [int](Avg $nvMc) }
 if ($nvPs.Count) { $gpu.pstate = ($nvPs | Group-Object | Sort-Object Count -Descending | Select-Object -First 1).Name }
 if ($rsnN -gt 0) { $gpu.powerCapPct = R1 ($rsnPcap * 100.0 / $rsnN); $gpu.thermalPct = R1 ($rsnTherm * 100.0 / $rsnN); $gpu.hwSlowPct = R1 ($rsnHw * 100.0 / $rsnN) }
 if ($nvInfo) {
