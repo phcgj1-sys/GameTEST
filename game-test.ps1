@@ -25,7 +25,12 @@ $script:capture = $false; $script:capLines = New-Object System.Collections.Array
 # ---------- 창 화면(GUI) ----------
 # 윈도우 기본 WinForms 사용(설치 필요 없음). 창을 못 띄우면(서버 코어 등) 기존 콘솔 방식으로 진행
 $gui = $false
+# 콘솔 창 보이기/숨기기(bat 은 콘솔을 숨긴 채 시작함. 창 화면을 못 쓰면 콘솔을 다시 보여 줌)
+$script:conOk = $false
+try { Add-Type -Name Win -Namespace PcbCon -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);' -ErrorAction Stop; $script:conOk = $true } catch {}
+function ShowConsole { if (-not $script:conOk) { return }; try { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 5) } } catch {} }
 if (-not $NoGui) { try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; [System.Windows.Forms.Application]::EnableVisualStyles(); $gui = $true } catch { $gui = $false } }
+if (-not $gui) { ShowConsole }
 $uiFont = $null; $uiBig = $null
 if ($gui) { $uiFont = New-Object System.Drawing.Font('Malgun Gothic', 10); $uiBig = New-Object System.Drawing.Font('Malgun Gothic', 14, [System.Drawing.FontStyle]::Bold) }
 function UiLabel($form, $text, $x, $y, $w, $h) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.SetBounds($x, $y, $w, $h); $form.Controls.Add($l); return $l }
@@ -57,7 +62,7 @@ function ShowSettings($seatDefault, $admin) {
   $o = @{ seconds = $sec; seat = $tb.Text.Trim(); delay = [int]$nd.Value }
   $f.Dispose(); return $o
 }
-$script:pf = $null; $script:pPhase = $null; $script:pBar = $null; $script:pLive = $null
+$script:pf = $null; $script:abort = $false; $script:pfAllowClose = $false; $script:pCancel = $null; $script:pPhase = $null; $script:pBar = $null; $script:pLive = $null
 function ShowProgress {
   $f = New-Object System.Windows.Forms.Form
   $f.Text = 'PC방 실전 게임 테스트 - 측정 중'; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.Font = $uiFont
@@ -66,6 +71,10 @@ function ShowProgress {
   $script:pBar = New-Object System.Windows.Forms.ProgressBar; $script:pBar.SetBounds(18, 56, 424, 22); $script:pBar.Minimum = 0; $script:pBar.Maximum = 100; $f.Controls.Add($script:pBar)
   $script:pLive = UiLabel $f '' 18 90 430 52
   [void](UiLabel $f '이 창은 그대로 두고 게임을 하세요. 시작·끝날 때 "삑" 소리가 나요.' 18 150 430 30)
+  $f.ClientSize = New-Object System.Drawing.Size(460, 232)
+  $script:pCancel = UiButton $f '취소' 350 186 92
+  $script:pCancel.Add_Click({ $script:abort = $true })
+  $f.Add_FormClosing({ param($s, $e) if (-not $script:pfAllowClose) { $e.Cancel = $true; if ($script:pCancel.Enabled) { $script:abort = $true } } })
   $f.Show(); [System.Windows.Forms.Application]::DoEvents()
   $script:pf = $f
 }
@@ -137,7 +146,7 @@ if ($Share) { $Share = $Share.Trim().Trim('"').TrimEnd('\', '"').Trim() }
 # ---------- 측정 시간 ----------
 if ($Seconds -le 0) {
   $set = $null
-  if ($gui) { try { $set = ShowSettings $seatVal $isAdmin; if ($null -eq $set) { Say '취소했어요.'; exit } } catch { $gui = $false; $set = $null } }
+  if ($gui) { try { $set = ShowSettings $seatVal $isAdmin; if ($null -eq $set) { Say '취소했어요.'; exit 0 } } catch { $gui = $false; ShowConsole; $set = $null } }
   if ($set) {
     $Seconds = $set.seconds; if ($Delay -lt 0) { $Delay = $set.delay }
     if ($set.seat) { if ($set.seat -match '^\d{1,9}$') { $seatVal = [int]$set.seat } else { $seatVal = $set.seat } }
@@ -213,11 +222,15 @@ Say ''
 Say ("게임을 켜고 실제로 플레이하세요. {0}초 뒤에 측정을 시작해서 {1}초 동안 기록해요." -f $Delay, $Seconds) Green
 Say '시작·끝날 때 "삑" 소리가 나요. 측정 중에는 게임만 하세요(이 창은 그대로 두세요).'
 try { $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor; $null = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%'" } catch {}
-if ($gui) { try { ShowProgress } catch { $gui = $false } }
+if ($gui) { try { ShowProgress } catch { $gui = $false; ShowConsole } }
 for ($i = $Delay; $i -gt 0; $i--) {
   Write-Host -NoNewline ("`r  시작까지 {0,3}초  " -f $i)
-  if ($gui) { SetProgress ('시작까지 {0}초 - 게임을 켜고 플레이하세요' -f $i) (($Delay - $i) * 100 / $Delay) '측정이 시작되면 게임만 하세요.'; GuiPump 1000 } else { Start-Sleep -Seconds 1 }
+  if ($gui) {
+    SetProgress ('시작까지 {0}초 - 게임을 켜고 플레이하세요' -f $i) (($Delay - $i) * 100 / $Delay) '측정이 시작되면 게임만 하세요.'; GuiPump 1000
+    if ($script:abort) { $script:pfAllowClose = $true; try { $script:pf.Close(); $script:pf.Dispose() } catch {}; Say '취소했어요.'; exit 0 }
+  } else { Start-Sleep -Seconds 1 }
 }
+if ($gui -and $script:pCancel) { try { $script:pCancel.Enabled = $false; $script:pCancel.Text = '측정 중' } catch {} }
 Write-Host ''
 try { [Console]::Beep(880, 250) } catch {}
 
@@ -561,6 +574,10 @@ Say '==============================================' Cyan
 Say ''
 $script:capture = $false
 if ($gui) {
+  $script:pfAllowClose = $true
   try { if ($script:pf -and -not $script:pf.IsDisposed) { $script:pf.Close(); $script:pf.Dispose() } } catch {}
-  try { ShowResult $result $script:capLines $code $desk } catch { Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
+  try { ShowResult $result $script:capLines $code $desk } catch { $gui = $false; ShowConsole; Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
 }
+# bat 으로 콘솔 모드 실행이면 결과를 읽을 수 있게 기다림(bat 은 더 이상 pause 하지 않음)
+if (-not $gui -and $env:PCB_BAT) { ShowConsole; try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} }
+exit 0

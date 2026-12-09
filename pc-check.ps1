@@ -25,10 +25,15 @@ function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Writ
 # ---------- 창 화면(GUI) ----------
 # 윈도우 기본 WinForms 사용(설치 필요 없음). 창을 못 띄우면 기존 콘솔 방식으로 진행
 $gui = $false
+# 콘솔 창 보이기/숨기기(bat 은 콘솔을 숨긴 채 시작함. 창 화면을 못 쓰면 콘솔을 다시 보여 줌)
+$script:conOk = $false
+try { Add-Type -Name Win -Namespace PcbCon -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);' -ErrorAction Stop; $script:conOk = $true } catch {}
+function ShowConsole { if (-not $script:conOk) { return }; try { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 5) } } catch {} }
 if (-not $NoGui) { try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; [System.Windows.Forms.Application]::EnableVisualStyles(); $gui = $true } catch { $gui = $false } }
+if (-not $gui) { ShowConsole }
 $uiFont = $null; $uiBig = $null
 if ($gui) { $uiFont = New-Object System.Drawing.Font('Malgun Gothic', 10); $uiBig = New-Object System.Drawing.Font('Malgun Gothic', 14, [System.Drawing.FontStyle]::Bold) }
-$script:pf = $null; $script:pPhase = $null; $script:pBar = $null; $script:pLog = $null
+$script:pf = $null; $script:pfAllowClose = $false; $script:pPhase = $null; $script:pBar = $null; $script:pLog = $null
 function UiLabel($form, $text, $x, $y, $w, $h) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.SetBounds($x, $y, $w, $h); $form.Controls.Add($l); return $l }
 function UiButton($form, $text, $x, $y, $w) { $b = New-Object System.Windows.Forms.Button; $b.Text = $text; $b.SetBounds($x, $y, $w, 34); $form.Controls.Add($b); return $b }
 # 진행 창: 단계 제목([3/9] ...)은 위에 크게, 나머지 줄은 기록 칸에 쌓음
@@ -55,6 +60,7 @@ function ShowProgress($sub) {
   $script:pBar = New-Object System.Windows.Forms.ProgressBar; $script:pBar.SetBounds(18, 70, 524, 20); $script:pBar.Minimum = 0; $script:pBar.Maximum = 100; $f.Controls.Add($script:pBar)
   $script:pLog = New-Object System.Windows.Forms.TextBox; $script:pLog.Multiline = $true; $script:pLog.ReadOnly = $true; $script:pLog.ScrollBars = 'Vertical'
   $script:pLog.Font = New-Object System.Drawing.Font('Malgun Gothic', 9); $script:pLog.SetBounds(18, 100, 524, 284); $f.Controls.Add($script:pLog)
+  $f.Add_FormClosing({ param($s, $e) if (-not $script:pfAllowClose) { $e.Cancel = $true; $a = [System.Windows.Forms.MessageBox]::Show('점검을 멈추고 닫을까요?', 'PC방 게임 점검', 'YesNo', 'Question'); if ($a -eq [System.Windows.Forms.DialogResult]::Yes) { [Environment]::Exit(0) } } })
   $f.Show(); [System.Windows.Forms.Application]::DoEvents()
   $script:pf = $f
 }
@@ -201,7 +207,7 @@ Say '==============================================' Cyan
 Say '  PC방 게임 점검 - 윈도우 점검 프로그램' Cyan
 Say '==============================================' Cyan
 Say '약 45초 걸립니다. 창을 닫지 마세요.'
-if ($gui) { $subTxt = ('컴퓨터 이름: {0}' -f $computer); if ($null -ne $seatVal) { $subTxt = ('좌석 {0}  (컴퓨터 이름: {1})  · 약 45초 걸려요' -f $seatVal, $computer) }; try { ShowProgress $subTxt } catch { $gui = $false; $script:pf = $null } }
+if ($gui) { $subTxt = ('컴퓨터 이름: {0}' -f $computer); if ($null -ne $seatVal) { $subTxt = ('좌석 {0}  (컴퓨터 이름: {1})  · 약 45초 걸려요' -f $seatVal, $computer) }; try { ShowProgress $subTxt } catch { $gui = $false; $script:pf = $null; ShowConsole } }
 if ($null -ne $seatVal) { Say ("좌석: {0}  (컴퓨터 이름: {1})" -f $seatVal, $computer) } else { Say ("컴퓨터 이름: {0}" -f $computer) }
 Say ''
 
@@ -920,6 +926,7 @@ Say '  웹 앱 [내 사양] 탭 -> 결과 붙여넣기 칸에 Ctrl+V 하세요.'
 Say '==============================================' Cyan
 Say ''
 if ($gui) {
+  $script:pfAllowClose = $true
   try { if ($script:pf -and -not $script:pf.IsDisposed) { $script:pf.Close(); $script:pf.Dispose() } } catch {}
   $script:pf = $null
   $notes = @()
@@ -927,7 +934,10 @@ if ($gui) {
   if ($saved) { $notes += ('파일: {0}' -f $outFile) }
   if ($Share) { if ($shareMsg -and -not ([string]$shareMsg).StartsWith('ERR:')) { $notes += ('공유 폴더에도 저장: {0}' -f $shareMsg) } else { $notes += ('공유 폴더 저장 실패 ({0})' -f $Share) } }
   $rf = $null; if ($saved) { $rf = $outFile }
-  try { ShowResult @($warns) @($oks) $notes $code $rf } catch { Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
+  try { ShowResult @($warns) @($oks) $notes $code $rf } catch { $gui = $false; ShowConsole; Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
 }
+# bat 으로 콘솔 모드 실행이면 결과를 읽을 수 있게 기다림(bat 은 더 이상 pause 하지 않음)
+if (-not $gui -and $env:PCB_BAT) { ShowConsole; try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} }
 # 응답 없는 공유 폴더 작업이 남아 있으면 창이 닫히지 않을 수 있어 바로 종료
 if ($timedOutJobs) { [Environment]::Exit(0) }
+exit 0
