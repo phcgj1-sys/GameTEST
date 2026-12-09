@@ -1,5 +1,5 @@
 // PC방 게임 점검 — 오프라인용 서비스 워커. 파일을 바꾸면 VERSION을 올리세요.
-const VERSION = 'pcbang-v5';
+const VERSION = 'pcbang-v6';
 const FILES = ['./', './index.html', './app.js', './data.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './pc-check.ps1', './pc-check.bat', './game-test.ps1', './game-test.bat'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

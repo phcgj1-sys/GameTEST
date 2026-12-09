@@ -11,14 +11,92 @@ param(
   [int]$Seconds = 0,
   [int]$Delay = -1,
   [string]$Seat = '',
-  [string]$Share = ''
+  [string]$Share = '',
+  [switch]$NoGui
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 Remove-TypeData System.Array -ErrorAction SilentlyContinue
 
-function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Write-Host $t } }
+function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Write-Host $t }; if ($script:capture) { [void]$script:capLines.Add([string]$t) } }
+$script:capture = $false; $script:capLines = New-Object System.Collections.ArrayList
+
+# ---------- 창 화면(GUI) ----------
+# 윈도우 기본 WinForms 사용(설치 필요 없음). 창을 못 띄우면(서버 코어 등) 기존 콘솔 방식으로 진행
+$gui = $false
+if (-not $NoGui) { try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; [System.Windows.Forms.Application]::EnableVisualStyles(); $gui = $true } catch { $gui = $false } }
+$uiFont = $null; $uiBig = $null
+if ($gui) { $uiFont = New-Object System.Drawing.Font('Malgun Gothic', 10); $uiBig = New-Object System.Drawing.Font('Malgun Gothic', 14, [System.Drawing.FontStyle]::Bold) }
+function UiLabel($form, $text, $x, $y, $w, $h) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.SetBounds($x, $y, $w, $h); $form.Controls.Add($l); return $l }
+function UiButton($form, $text, $x, $y, $w) { $b = New-Object System.Windows.Forms.Button; $b.Text = $text; $b.SetBounds($x, $y, $w, 34); $form.Controls.Add($b); return $b }
+# 기다리는 동안에도 창이 멈추지 않게 메시지를 처리하며 쉼
+function GuiPump($ms) { $end = [DateTime]::Now.AddMilliseconds($ms); while ([DateTime]::Now -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40 } }
+function ShowSettings($seatDefault, $admin) {
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'PC방 실전 게임 테스트'; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.Font = $uiFont; $f.TopMost = $true
+  $f.ClientSize = New-Object System.Drawing.Size(440, 350)
+  $h = UiLabel $f 'PC방 실전 게임 테스트' 18 14 400 30; $h.Font = $uiBig
+  [void](UiLabel $f '게임을 하는 동안 FPS·끊김·CPU/그래픽 사용률·온도·핑을 1초마다 기록해요.' 18 50 410 40)
+  $g = New-Object System.Windows.Forms.GroupBox; $g.Text = '측정 시간'; $g.SetBounds(18, 94, 404, 62); $f.Controls.Add($g)
+  $r1 = New-Object System.Windows.Forms.RadioButton; $r1.Text = '1분'; $r1.SetBounds(16, 24, 80, 26); $g.Controls.Add($r1)
+  $r2 = New-Object System.Windows.Forms.RadioButton; $r2.Text = '2분 (권장)'; $r2.SetBounds(110, 24, 130, 26); $r2.Checked = $true; $g.Controls.Add($r2)
+  $r3 = New-Object System.Windows.Forms.RadioButton; $r3.Text = '5분'; $r3.SetBounds(260, 24, 80, 26); $g.Controls.Add($r3)
+  [void](UiLabel $f '좌석 번호' 18 172 110 24)
+  $tb = New-Object System.Windows.Forms.TextBox; $tb.SetBounds(140, 169, 120, 26); $tb.Text = [string]$seatDefault; $f.Controls.Add($tb)
+  [void](UiLabel $f '시작 전 대기(초)' 18 208 120 24)
+  $nd = New-Object System.Windows.Forms.NumericUpDown; $nd.SetBounds(140, 205, 80, 26); $nd.Minimum = 5; $nd.Maximum = 120; $nd.Value = 20; $f.Controls.Add($nd)
+  $ad = UiLabel $f '' 18 244 404 40
+  if ($admin) { $ad.Text = '✔ FPS까지 잴 수 있어요(관리자 권한).'; $ad.ForeColor = [System.Drawing.Color]::SeaGreen }
+  else { $ad.Text = '⚠ 관리자 권한이 아니어서 FPS는 못 재요(사용률·온도·핑만 기록).'; $ad.ForeColor = [System.Drawing.Color]::DarkOrange }
+  $ok = UiButton $f '시작' 232 296 92; $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.AcceptButton = $ok
+  $no = UiButton $f '취소' 330 296 92; $no.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $f.CancelButton = $no
+  $res = $f.ShowDialog()
+  if ($res -ne [System.Windows.Forms.DialogResult]::OK) { $f.Dispose(); return $null }
+  $sec = 120; if ($r1.Checked) { $sec = 60 } elseif ($r3.Checked) { $sec = 300 }
+  $o = @{ seconds = $sec; seat = $tb.Text.Trim(); delay = [int]$nd.Value }
+  $f.Dispose(); return $o
+}
+$script:pf = $null; $script:pPhase = $null; $script:pBar = $null; $script:pLive = $null
+function ShowProgress {
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'PC방 실전 게임 테스트 - 측정 중'; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.Font = $uiFont
+  $f.ClientSize = New-Object System.Drawing.Size(460, 190)
+  $script:pPhase = UiLabel $f '준비 중...' 18 14 430 32; $script:pPhase.Font = $uiBig
+  $script:pBar = New-Object System.Windows.Forms.ProgressBar; $script:pBar.SetBounds(18, 56, 424, 22); $script:pBar.Minimum = 0; $script:pBar.Maximum = 100; $f.Controls.Add($script:pBar)
+  $script:pLive = UiLabel $f '' 18 90 430 52
+  [void](UiLabel $f '이 창은 그대로 두고 게임을 하세요. 시작·끝날 때 "삑" 소리가 나요.' 18 150 430 30)
+  $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+  $script:pf = $f
+}
+function SetProgress($phase, $pct, $live) {
+  if (-not $script:pf -or $script:pf.IsDisposed) { return }
+  $script:pPhase.Text = $phase; $script:pBar.Value = [int][math]::Max(0, [math]::Min(100, $pct))
+  if ($null -ne $live) { $script:pLive.Text = $live }
+  [System.Windows.Forms.Application]::DoEvents()
+}
+function ShowResult($res, $lines, $code, $filePath) {
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'PC방 실전 게임 테스트 - 결과'; $f.StartPosition = 'CenterScreen'; $f.Font = $uiFont; $f.TopMost = $true
+  $f.ClientSize = New-Object System.Drawing.Size(600, 560); $f.MinimumSize = New-Object System.Drawing.Size(520, 420)
+  $title = UiLabel $f ('게임: {0}' -f $(if ($res.app) { $res.app } else { '찾지 못함' })) 18 12 560 26
+  $big = UiLabel $f '' 18 40 560 36; $big.Font = $uiBig
+  if ($res.fps) { $big.Text = ('평균 {0} fps   1% 최저 {1}   0.1% 최저 {2}' -f $res.fps.avg, $res.fps.low1, $res.fps.low01); $big.ForeColor = [System.Drawing.Color]::SeaGreen }
+  else { $big.Text = 'FPS 측정 안 됨'; $big.ForeColor = [System.Drawing.Color]::DarkOrange }
+  $tx = New-Object System.Windows.Forms.TextBox; $tx.Multiline = $true; $tx.ReadOnly = $true; $tx.ScrollBars = 'Vertical'; $tx.WordWrap = $true
+  $tx.Font = New-Object System.Drawing.Font('Malgun Gothic', 9.5); $tx.SetBounds(18, 84, 564, 400); $tx.Anchor = 'Top, Bottom, Left, Right'
+  $tx.Text = (@($lines | Where-Object { $_ -notmatch '^=+$' }) -join "`r`n").Trim(); $f.Controls.Add($tx)
+  $msg = UiLabel $f '' 18 528 300 24; $msg.Anchor = 'Bottom, Left'
+  $b1 = UiButton $f '결과 코드 복사' 18 492 130; $b1.Anchor = 'Bottom, Left'
+  $b1.Add_Click({ try { Set-Clipboard -Value $code -ErrorAction Stop; $msg.Text = '복사했어요. 웹 앱 [실전 테스트]에 붙여넣으세요.' } catch { try { $code | clip.exe; $msg.Text = '복사했어요.' } catch { $msg.Text = '복사하지 못했어요.' } } }.GetNewClosure())
+  $b2 = UiButton $f '결과 파일 위치' 154 492 130; $b2.Anchor = 'Bottom, Left'
+  $b2.Add_Click({ if ($filePath -and (Test-Path -LiteralPath $filePath)) { Start-Process explorer.exe ('/select,"{0}"' -f $filePath) } else { $msg.Text = '결과 파일이 없어요.' } }.GetNewClosure())
+  $web = Join-Path $base 'index.html'
+  $b3 = UiButton $f '웹 앱 열기' 290 492 110; $b3.Anchor = 'Bottom, Left'
+  $b3.Add_Click({ if (Test-Path -LiteralPath $web) { Start-Process $web } else { $msg.Text = '이 폴더에 index.html(웹 앱)이 없어요.' } }.GetNewClosure())
+  $b4 = UiButton $f '닫기' 482 492 100; $b4.Anchor = 'Bottom, Right'; $b4.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.AcceptButton = $b4
+  [void]$f.ShowDialog(); $f.Dispose()
+}
 function R1($v) { if ($null -eq $v) { return $null } return [math]::Round([double]$v, 1) }
 function Avg($a) { $l = @($a | Where-Object { $null -ne $_ }); if (-not $l.Count) { return $null }; return R1 (($l | Measure-Object -Average).Average) }
 # 게임이 아닌 프로그램(브라우저·런처·메신저·녹화 등)
@@ -58,9 +136,16 @@ if ($Share) { $Share = $Share.Trim().Trim('"').TrimEnd('\', '"').Trim() }
 
 # ---------- 측정 시간 ----------
 if ($Seconds -le 0) {
-  Say '측정 시간을 고르세요:  1) 1분   2) 2분 (권장)   3) 5분'
-  $ans = Read-Host '번호'
-  if ($ans -eq '1') { $Seconds = 60 } elseif ($ans -eq '3') { $Seconds = 300 } else { $Seconds = 120 }
+  $set = $null
+  if ($gui) { try { $set = ShowSettings $seatVal $isAdmin; if ($null -eq $set) { Say '취소했어요.'; exit } } catch { $gui = $false; $set = $null } }
+  if ($set) {
+    $Seconds = $set.seconds; if ($Delay -lt 0) { $Delay = $set.delay }
+    if ($set.seat) { if ($set.seat -match '^\d{1,9}$') { $seatVal = [int]$set.seat } else { $seatVal = $set.seat } }
+  } else {
+    Say '측정 시간을 고르세요:  1) 1분   2) 2분 (권장)   3) 5분'
+    $ans = Read-Host '번호'
+    if ($ans -eq '1') { $Seconds = 60 } elseif ($ans -eq '3') { $Seconds = 300 } else { $Seconds = 120 }
+  }
 }
 if ($Seconds -lt 20) { $Seconds = 20 }
 if ($Seconds -gt 900) { $Seconds = 900 }
@@ -128,7 +213,11 @@ Say ''
 Say ("게임을 켜고 실제로 플레이하세요. {0}초 뒤에 측정을 시작해서 {1}초 동안 기록해요." -f $Delay, $Seconds) Green
 Say '시작·끝날 때 "삑" 소리가 나요. 측정 중에는 게임만 하세요(이 창은 그대로 두세요).'
 try { $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor; $null = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%'" } catch {}
-for ($i = $Delay; $i -gt 0; $i--) { Write-Host -NoNewline ("`r  시작까지 {0,3}초  " -f $i); Start-Sleep -Seconds 1 }
+if ($gui) { try { ShowProgress } catch { $gui = $false } }
+for ($i = $Delay; $i -gt 0; $i--) {
+  Write-Host -NoNewline ("`r  시작까지 {0,3}초  " -f $i)
+  if ($gui) { SetProgress ('시작까지 {0}초 - 게임을 켜고 플레이하세요' -f $i) (($Delay - $i) * 100 / $Delay) '측정이 시작되면 게임만 하세요.'; GuiPump 1000 } else { Start-Sleep -Seconds 1 }
+}
 Write-Host ''
 try { [Console]::Beep(880, 250) } catch {}
 
@@ -208,8 +297,9 @@ for ($sec = 0; $sec -lt $Seconds; $sec++) {
   $left = $Seconds - $sec - 1
   $pingTxt = '-'; if ($null -ne $smp.gw -and $smp.gw -ge 0) { $pingTxt = ('{0}ms' -f $smp.gw) } elseif ($smp.gw -eq -1) { $pingTxt = '손실' }
   Write-Host -NoNewline ("`r  남은 {0,3}초 | CPU {1,3}% | 그래픽 {2,3}% | 메모리 {3,3}% | 게이트웨이 {4}      " -f $left, $smp.cpu, $smp.gpu, $smp.mem, $pingTxt)
+  if ($gui) { SetProgress ('측정 중 - 남은 {0}초' -f $left) (($sec + 1) * 100 / $Seconds) ("CPU {0}%   그래픽 {1}%   메모리 {2}%`r`n게이트웨이 핑 {3}" -f $smp.cpu, $smp.gpu, $smp.mem, $pingTxt) }
   $rest = ($sec + 1) * 1000 - [int]$swAll.ElapsedMilliseconds
-  if ($rest -gt 0) { Start-Sleep -Milliseconds $rest }
+  if ($rest -gt 0) { if ($gui) { GuiPump $rest } else { Start-Sleep -Milliseconds $rest } }
   elseif ($rest -lt -1500) {
     # 측정이 1.5초 넘게 밀리면(성능 카운터 응답 지연 등) 건너뛴 초를 빈 칸으로 채워 그래프 시간축을 FPS 그래프와 맞춤
     $nsec = [int][math]::Floor($swAll.ElapsedMilliseconds / 1000) - 1
@@ -220,6 +310,7 @@ for ($sec = 0; $sec -lt $Seconds; $sec++) {
 Write-Host ''
 try { [Console]::Beep(660, 200); [Console]::Beep(990, 300) } catch {}
 Say '측정 끝. 결과를 정리하는 중...' Yellow
+if ($gui) { SetProgress '측정 끝 - 결과를 정리하는 중...' 100 '' }
 
 if ($pmProc) { try { Wait-Process -Id $pmProc.Id -Timeout 15 -ErrorAction Stop } catch { try { Stop-Process -Id $pmProc.Id -Force } catch {} } }
 $pcieNow = $null
@@ -422,6 +513,7 @@ $result = [ordered]@{
   verdicts = [object[]]$verd
 }
 
+$script:capture = $true
 Say ''
 Say '==============================================' Cyan
 Say ('  게임: {0}' -f $result.app)
@@ -467,3 +559,8 @@ if ($Share) {
 if ($copied) { Say '  결과 코드를 클립보드에 복사했어요. 웹 앱 [실전 테스트] 탭에 붙여넣으세요.' Green }
 Say '==============================================' Cyan
 Say ''
+$script:capture = $false
+if ($gui) {
+  try { if ($script:pf -and -not $script:pf.IsDisposed) { $script:pf.Close(); $script:pf.Dispose() } } catch {}
+  try { ShowResult $result $script:capLines $code $desk } catch { Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
+}
