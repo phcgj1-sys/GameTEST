@@ -1,4 +1,5 @@
 @echo off
+setlocal
 rem PC-bang game check - runs pc-check.ps1 next to this file (no install, no admin needed)
 rem Optional: pc-check.bat -Seat 23 -Share \\SERVER\pcbang   (or put share=... in pc-check.config)
 title PC check

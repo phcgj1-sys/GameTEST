@@ -1,4 +1,5 @@
 @echo off
+setlocal
 rem PC-bang real game test: records FPS (PresentMon), CPU/GPU load, GPU temp and ping while you play.
 rem Usage: game-test.bat   or   game-test.bat -Seconds 120 -Seat 23 -Share \\SERVER\pcbang
 rem Works from a local folder, a \\SERVER\share path, or a mapped drive (Z:): the admin window cannot see

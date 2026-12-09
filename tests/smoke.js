@@ -413,6 +413,12 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
         if ('({['.includes(c)) st.push(c); else if (')}]'.includes(c)) { if (st.pop() !== '({['[')}]'.indexOf(c)]) return false; } }
       return !st.length && !ins; };
     ok(check('pc-check.ps1') && check('game-test.ps1'), 'PowerShell: pc-check.ps1·game-test.ps1 괄호·따옴표 짝 맞음');
+    // bat·ps1 은 CRLF 여야 함(LF 만 있으면 cmd 가 줄을 잘못 읽을 수 있음), ps1 은 BOM(한글 깨짐 방지)
+    var crlfOk = ['pc-check.bat', 'game-test.bat', 'pc-check.ps1', 'game-test.ps1'].every(function (n) {
+      var s = require('fs').readFileSync(require('path').join(__dirname, '..', n), 'latin1');
+      return s.split('\n').length - 1 === s.split('\r\n').length - 1 && (!/\.ps1$/.test(n) || s.charCodeAt(0) === 0xEF);
+    });
+    ok(crlfOk, 'bat·ps1 줄바꿈 CRLF, ps1 BOM');
   }
 
 
