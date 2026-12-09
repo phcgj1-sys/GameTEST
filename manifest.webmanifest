@@ -1,0 +1,15 @@
+{
+  "name": "PC방 게임 점검",
+  "short_name": "PC방 점검",
+  "description": "PC방 좌석 사양·장비·인터넷 점검과 실제 게임 FPS 측정(실측 데이터) 앱",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F5F6F8",
+  "theme_color": "#12161C",
+  "lang": "ko",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
