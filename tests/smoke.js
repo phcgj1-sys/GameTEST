@@ -396,6 +396,24 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     await pV.context().close();
   }
 
+  // PresentMon 표시 정보·CapFrameX 식 프레임 품질: 창 모드(복사)·수직 동기화·입력 지연·끊긴 시간·불균일 판정, 이상한 표시 방식 문자열은 버림
+  {
+    const pP = await (await browser.newContext()).newPage(); pP.on('pageerror', e => errs.push(e.message));
+    await pP.goto(URL + '#game'); await pP.waitForTimeout(200);
+    const mk = (seat, mode) => 'PCBANGG1:' + b64({ v: 1, kind: 'game', seat, time: '2026-12-13 10:0' + seat, app: 'TslGame.exe', hz: 144, fps: { avg: 90, low1: 60, stutters: 2, stutterPerMin: 1, stutterTimePct: 3.2, below60Pct: 4, smoothPct: 70, roughPct: 12 }, gpuBusyPct: 60, cpuBusyPct: 95, present: { mode, vsync: true, tearing: false, droppedPct: 15, displayedFps: 76 }, latency: { n: 300, med: 62, p95: 90 }, cpu: {}, gpu: {}, tl: {} });
+    await pP.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, mk(1, 'Composed: Copy with GPU GDI'));
+    await pP.waitForTimeout(250);
+    const d = await pP.innerText('#gtDetail');
+    const want = ['프레임 품질', '창 모드(복사, 느림)', '창 모드(복사 방식)', '수직 동기화(V-Sync) 켜짐', '입력 지연(마우스·키보드→화면) 중간 62ms', '끊긴 프레임이 전체 시간의 3.2%', '프레임 시간이 고르지 않음', '화면에 못 나간 프레임 15%'];
+    const miss = want.filter(w => d.indexOf(w) < 0);
+    ok(!miss.length, 'PresentMon 표시 정보·프레임 품질 표시와 판정' + (miss.length ? ' (없음: ' + miss.join(' / ') + ')' : ''));
+    await pP.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, mk(2, '<img src=x onerror=alert(1)>'));
+    await pP.waitForTimeout(250);
+    const bad = await pP.evaluate(() => JSON.parse(localStorage.getItem('pcbang_games_v1')).filter(g => g.seat === '2').map(g => g.present.mode)[0]);
+    ok(bad === '', 'PresentMon 표시 방식: 허용 안 된 문자열은 버림 (' + bad + ')');
+    await pP.context().close();
+  }
+
   // 게임 인식: 실제 실행 파일 이름 → 게임 (리니지W·2M 은 리니지 클래식과 다른 게임)
   {
     const gi = await page.evaluate(() => ['League of Legends.exe', 'VALORANT-Win64-Shipping.exe', 'TslGame.exe', 'Overwatch.exe', 'SuddenAttack.exe', 'fczf.exe', 'RobloxPlayerBeta.exe', 'MapleStory.exe', 'LOSTARK.exe', 'Lineage.exe', 'LineageW.exe', 'Lineage2M.exe'].map(x => window.__pcbang.gameIdOf(x)));
@@ -419,6 +437,11 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
       return s.split('\n').length - 1 === s.split('\r\n').length - 1 && (!/\.ps1$/.test(n) || s.charCodeAt(0) === 0xEF);
     });
     ok(crlfOk, 'bat·ps1 줄바꿈 CRLF, ps1 BOM');
+    // pwsh 가 있으면(PATH 또는 PWSH 환경 변수) 진짜 PowerShell 파서로 문법 검사
+    const cp = require('child_process'); const pw = process.env.PWSH || 'pwsh';
+    const r = cp.spawnSync(pw, ['-NoProfile', '-File', require('path').join(__dirname, 'ps-parse.ps1')], { encoding: 'utf8' });
+    if (r.error) console.log('skip PowerShell 파서 검사 (pwsh 없음)');
+    else ok(r.status === 0, 'PowerShell 파서: 문법 오류 없음' + (r.status ? ' — ' + (r.stdout || '').trim().slice(0, 300) : ''));
   }
 
 

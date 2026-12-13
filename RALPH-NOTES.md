@@ -2,6 +2,12 @@
 
 반복 작업이 바퀴마다 한 일과 남은 일을 적는 곳이에요. 최신이 위.
 
+## 전문 측정 프로그램 참고·분석 (2026-12-13)
+- 분석: PresentMon 원본(CsvOutput.cpp, main·v2.3.1)으로 버전별 CSV 열 이름 확인, CapFrameX 원본(FrametimeStatisticProvider·SampleBasedMovingAverage)으로 끊김·1% 최저·변동 정의 확인. 정의만 참고해 새로 구현(코드 복사 없음, CapFrameX 는 GPL).
+- game-test.ps1: PresentMode·SyncInterval·AllowsTearing·Dropped/DisplayedTime(NA)·AllInputToPhoton·CPUBusy·AnimationError 수집 → present{mode,vsync,tearing,droppedPct,displayedFps,animErrMs}, latency{med,p95}, cpuBusyPct. 끊김은 이동 평균(창 √평균×10, 3배 넘는 값은 앞 값으로) 2.5배·최소 25ms, stutterTimePct·below60Pct·smoothPct·roughPct. CPU Busy 85%↑+GPU Busy 75%↓ → CPU 병목. 측정 중 실시간 FPS(공유 모드로 CSV 이어 읽기, 줄 중간 끊김·BOM 처리, 가장 낮았던 FPS).
+- 웹 앱: 새 값 검증·'프레임 품질·표시' 칸·판정(gt-winmode·gt-vsync·gt-drop·gt-lat·gt-stuttime·gt-rough), fps/W.
+- 검증: pwsh 7.4 를 받아 두 ps1 실제 파서 검사(오류 0), PresentMon 결과 해석 블록을 pwsh 로 실제 실행(main 형식·1.x 형식 가짜 CSV: 평균 143.2, 끊김 3, 창 복사·수직동기·버림 10%·입력 지연 30ms 정확), 실시간 FPS 를 조각 난 파일로 실행(144 유지, 끊김 구간 131). smoke.js 는 pwsh 가 있으면 파서 검사(tests/ps-parse.ps1).
+
 ## bat 실행 시 콘솔 창 숨김 (2026-12-09)
 - 두 bat 이 더블클릭(cmd /c)일 때 powershell -WindowStyle Hidden 으로 실행 → 프로그램 창만 보임. 관리자 권한 요청도 숨긴 채로(원래 창도 UAC 동안 숨김). 명령 프롬프트에서 직접 실행하면 숨기지 않음.
 - ps1: 창 화면을 못 쓰거나 -NoGui 면 콘솔을 다시 보이게(ShowWindow), 콘솔 모드면 끝에 '엔터를 누르면 닫혀요'로 기다림(bat 의 pause 제거). 스크립트가 오류로 끝나면(종료 코드 1) bat 이 안내 창을 새로 띄움.

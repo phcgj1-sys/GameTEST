@@ -266,6 +266,44 @@ $gpuByPid = @{}
 $gameSrv = $null
 $pingGw = New-Object System.Net.NetworkInformation.Ping; $pingEx = New-Object System.Net.NetworkInformation.Ping; $pingGs = New-Object System.Net.NetworkInformation.Ping
 $swAll = [System.Diagnostics.Stopwatch]::StartNew()
+# 실시간 FPS: PresentMon 이 기록 중인 CSV 에서 새로 쓰인 줄만 읽어 지난 1초 남짓의 FPS 계산(파일은 공유 모드로 열어 PresentMon 을 방해하지 않음)
+$script:lvPos = 0; $script:lvBuf = ''; $script:lvIx = $null; $script:lvDec = [System.Text.Encoding]::UTF8.GetDecoder()
+function LiveFps {
+  if (-not $pmProc -or -not (Test-Path -LiteralPath $pmCsv)) { return $null }
+  $fs = $null; $rd = 0; $buf = $null
+  try {
+    $fs = [System.IO.File]::Open($pmCsv, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    if ($fs.Length -le $script:lvPos) { return $null }
+    [void]$fs.Seek($script:lvPos, [System.IO.SeekOrigin]::Begin)
+    $len = [int][math]::Min(4194304, $fs.Length - $script:lvPos)
+    $buf = New-Object byte[] $len; $rd = $fs.Read($buf, 0, $len); $script:lvPos += $rd
+  } catch { return $null } finally { if ($fs) { $fs.Close() } }
+  if ($rd -le 0) { return $null }
+  $ch = New-Object char[] ($script:lvDec.GetCharCount($buf, 0, $rd)); [void]$script:lvDec.GetChars($buf, 0, $rd, $ch, 0)
+  $lines = ($script:lvBuf + (New-Object string (,$ch))).Split([char]10)
+  $script:lvBuf = $lines[$lines.Length - 1]
+  $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
+  $cnt = @{}; $sum = @{}
+  for ($k = 0; $k -lt $lines.Length - 1; $k++) {
+    $ln = $lines[$k].TrimEnd([char]13)
+    if (-not $script:lvIx) {
+      $h = $ln.TrimStart([char]0xFEFF).Split(','); $ix = @{}; for ($j = 0; $j -lt $h.Length; $j++) { $ix[$h[$j].Trim().ToLower()] = $j }
+      $iF = $null; foreach ($cn in @('msbetweenpresents', 'frametime', 'msbetweenappstart')) { if ($ix.ContainsKey($cn)) { $iF = $ix[$cn]; break } }
+      if ($null -eq $iF -or -not $ix.ContainsKey('application')) { return $null }
+      $script:lvIx = @{ app = $ix['application']; pid = $ix['processid']; ft = $iF }; continue
+    }
+    $f = $ln.Split(','); $L = $script:lvIx
+    if ($f.Length -le $L.ft) { continue }
+    $v = 0.0; if (-not [double]::TryParse($f[$L.ft], $flt, $inv, [ref]$v) -or $v -le 0 -or $v -gt 5000) { continue }
+    $key = $f[$L.app] + '|' + $f[$L.pid]
+    if ($cnt.ContainsKey($key)) { $cnt[$key]++; $sum[$key] += $v } else { $cnt[$key] = 1; $sum[$key] = $v }
+  }
+  $best = $null
+  foreach ($key in $cnt.Keys) { if ((($key -split '\|')[0] -replace '\.exe$', '') -match $skipRx) { continue }; if (-not $best -or $cnt[$key] -gt $cnt[$best]) { $best = $key } }
+  if (-not $best -or $sum[$best] -le 0) { return $null }
+  return @{ fps = [int][math]::Round($cnt[$best] * 1000.0 / $sum[$best]); app = ($best -split '\|')[0] }
+}
+$liveMin = $null
 for ($sec = 0; $sec -lt $Seconds; $sec++) {
     $pgGw = $null; $pgEx = $null; $pgGs = $null
   try { if ($gateway) { $pgGw = $pingGw.SendPingAsync($gateway, 900) } } catch {}
@@ -309,8 +347,14 @@ for ($sec = 0; $sec -lt $Seconds; $sec++) {
   [void]$tl.Add($smp)
   $left = $Seconds - $sec - 1
   $pingTxt = '-'; if ($null -ne $smp.gw -and $smp.gw -ge 0) { $pingTxt = ('{0}ms' -f $smp.gw) } elseif ($smp.gw -eq -1) { $pingTxt = '손실' }
-  Write-Host -NoNewline ("`r  남은 {0,3}초 | CPU {1,3}% | 그래픽 {2,3}% | 메모리 {3,3}% | 게이트웨이 {4}      " -f $left, $smp.cpu, $smp.gpu, $smp.mem, $pingTxt)
-  if ($gui) { SetProgress ('측정 중 - 남은 {0}초' -f $left) (($sec + 1) * 100 / $Seconds) ("CPU {0}%   그래픽 {1}%   메모리 {2}%`r`n게이트웨이 핑 {3}" -f $smp.cpu, $smp.gpu, $smp.mem, $pingTxt) }
+  $lv = $null; try { $lv = LiveFps } catch {}
+  $fpsTxt = '-'; if ($lv) { $fpsTxt = [string]$lv.fps; if ($sec -ge 3 -and ($null -eq $liveMin -or $lv.fps -lt $liveMin)) { $liveMin = $lv.fps } }
+  Write-Host -NoNewline ("`r  남은 {0,3}초 | FPS {5,4} | CPU {1,3}% | 그래픽 {2,3}% | 메모리 {3,3}% | 게이트웨이 {4}      " -f $left, $smp.cpu, $smp.gpu, $smp.mem, $pingTxt, $fpsTxt)
+  if ($gui) {
+    $fl = '실시간 FPS: 측정 중에는 나오지 않을 수 있어요(끝나면 정확히 계산해요)'
+    if ($lv) { $fl = ('실시간 FPS {0}   (가장 낮았던 {1})   {2}' -f $lv.fps, $liveMin, $lv.app) } elseif (-not $pmProc) { $fl = 'FPS 측정 안 함(관리자 권한 없음 또는 PresentMon 없음)' }
+    SetProgress ('측정 중 - 남은 {0}초' -f $left) (($sec + 1) * 100 / $Seconds) ("{4}`r`nCPU {0}%   그래픽 {1}%   메모리 {2}%   게이트웨이 핑 {3}" -f $smp.cpu, $smp.gpu, $smp.mem, $pingTxt, $fl)
+  }
   $rest = ($sec + 1) * 1000 - [int]$swAll.ElapsedMilliseconds
   if ($rest -gt 0) { if ($gui) { GuiPump $rest } else { Start-Sleep -Milliseconds $rest } }
   elseif ($rest -lt -1500) {
@@ -341,7 +385,7 @@ try {
 } catch {}
 
 # ---------- PresentMon 결과 해석 ----------
-$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $gpuBusyRatio = $null; $pmApp = $null; $pmNote = $null
+$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmNote = $null
 if ($pm) {
   if (-not (Test-Path $pmCsv)) { $pmNote = 'PresentMon 결과 파일이 없음(보안 프로그램 차단 또는 실행 실패)' }
   else {
@@ -357,6 +401,12 @@ if ($pm) {
       $iFt = $null; foreach ($cn in @('msbetweenpresents', 'frametime', 'msbetweenappstart', 'msbetweendisplaychange')) { if ($ix.ContainsKey($cn)) { $iFt = $ix[$cn]; break } }
       $iCb = $ix['cpubusy']; $iCw = $ix['cpuwait']
       $iGb = $null; foreach ($cn in @('msgpubusy', 'gpubusy', 'msgpuactive')) { if ($ix.ContainsKey($cn)) { $iGb = $ix[$cn]; break } }
+      # 표시 정보(PresentMon 열 이름은 버전마다 다름): 표시 방식·수직 동기화·찢김 허용·화면에 못 나간 프레임·입력→화면 지연·CPU 작업 시간·애니메이션 오차
+      $iPm = $ix['presentmode']; $iTear = $ix['allowstearing']; $iSync = $ix['syncinterval']; $iDrop = $ix['dropped']
+      $iDisp = $null; foreach ($cn in @('displayedtime', 'msbetweendisplaychange')) { if ($ix.ContainsKey($cn)) { $iDisp = $ix[$cn]; break } }
+      $iLat = $null; foreach ($cn in @('msallinputtophotonlatency', 'allinputtophotonlatency', 'msclicktophotonlatency', 'clicktophotonlatency')) { if ($ix.ContainsKey($cn)) { $iLat = $ix[$cn]; break } }
+      $iCpuB = $null; foreach ($cn in @('mscpubusy', 'cpubusy')) { if ($ix.ContainsKey($cn)) { $iCpuB = $ix[$cn]; break } }
+      $iAe = $null; foreach ($cn in @('msanimationerror', 'animationerror')) { if ($ix.ContainsKey($cn)) { $iAe = $ix[$cn]; break } }
       $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
       $byApp = @{}
       while ($null -ne ($ln = $sr.ReadLine())) {
@@ -367,9 +417,19 @@ if ($pm) {
         else { continue }
         if ($ft -le 0 -or $ft -gt 5000) { continue }
         $key = $f[$iApp] + '|' + $f[$iPid]; if ($null -ne $iSc -and $f.Length -gt $iSc) { $key += '|' + $f[$iSc] }
-        if (-not $byApp.ContainsKey($key)) { $byApp[$key] = @{ ft = (New-Object System.Collections.Generic.List[double]); gb = 0.0; gbn = 0 } }
-        $byApp[$key].ft.Add($ft)
-        if ($null -ne $iGb -and $f.Length -gt $iGb) { $g = 0.0; if ([double]::TryParse($f[$iGb], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$g)) { $byApp[$key].gb += $g; $byApp[$key].gbn++ } }
+        if (-not $byApp.ContainsKey($key)) { $byApp[$key] = @{ ft = (New-Object System.Collections.Generic.List[double]); gb = 0.0; gbn = 0; cb = 0.0; cbn = 0; modes = @{}; sync = 0; syncN = 0; tear = 0; tearN = 0; drop = 0; dispN = 0; lat = (New-Object System.Collections.Generic.List[double]); ae = 0.0; aen = 0 } }
+        $e = $byApp[$key]
+        $e.ft.Add($ft)
+        if ($null -ne $iGb -and $f.Length -gt $iGb) { $g = 0.0; if ([double]::TryParse($f[$iGb], $flt, $inv, [ref]$g)) { $e.gb += $g; $e.gbn++ } }
+        if ($null -ne $iCpuB -and $f.Length -gt $iCpuB) { $g = 0.0; if ([double]::TryParse($f[$iCpuB], $flt, $inv, [ref]$g)) { $e.cb += $g; $e.cbn++ } }
+        if ($null -ne $iPm -and $f.Length -gt $iPm) { $m = $f[$iPm]; if ($m -and $m -ne 'NA') { if ($e.modes.ContainsKey($m)) { $e.modes[$m]++ } else { $e.modes[$m] = 1 } } }
+        if ($null -ne $iSync -and $f.Length -gt $iSync) { $si = 0; if ([int]::TryParse($f[$iSync], [ref]$si)) { $e.syncN++; if ($si -gt 0) { $e.sync++ } } }
+        if ($null -ne $iTear -and $f.Length -gt $iTear) { if ($f[$iTear] -eq '1') { $e.tear++; $e.tearN++ } elseif ($f[$iTear] -eq '0') { $e.tearN++ } }
+        # 화면에 못 나간 프레임: 1.x 는 Dropped=1, 2.x 이상은 표시 시간이 NA
+        if ($null -ne $iDrop -and $f.Length -gt $iDrop) { $e.dispN++; if ($f[$iDrop] -eq '1') { $e.drop++ } }
+        elseif ($null -ne $iDisp -and $f.Length -gt $iDisp) { $e.dispN++; if ($f[$iDisp] -eq 'NA' -or $f[$iDisp] -eq '') { $e.drop++ } }
+        if ($null -ne $iLat -and $f.Length -gt $iLat -and $e.lat.Count -lt 50000) { $g = 0.0; if ([double]::TryParse($f[$iLat], $flt, $inv, [ref]$g) -and $g -gt 0 -and $g -lt 1000) { $e.lat.Add($g) } }
+        if ($null -ne $iAe -and $f.Length -gt $iAe) { $g = 0.0; if ([double]::TryParse($f[$iAe], $flt, $inv, [ref]$g)) { $e.ae += [math]::Abs($g); $e.aen++ } }
       }
       $sr.Close(); $sr = $null
       $pick = $null
@@ -386,8 +446,30 @@ if ($pm) {
         $w1 = [math]::Max(1, [int][math]::Floor($n * 0.01)); $w01 = [math]::Max(1, [int][math]::Floor($n * 0.001))
         $s1 = 0.0; for ($k = $n - $w1; $k -lt $n; $k++) { $s1 += $srt[$k] }
         $s01 = 0.0; for ($k = $n - $w01; $k -lt $n; $k++) { $s01 += $srt[$k] }
-        $stut = 0; foreach ($x in $arr) { if ($x -gt [math]::Max(2.5 * $med, 25)) { $stut++ } }
-        $fps = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($s1 / $w1)); low01 = R1 (1000.0 / ($s01 / $w01)); p50ms = R1 $med; p99ms = R1 (& $p 0.99); maxms = R1 $srt[$n - 1]; stutters = $stut; stutterPerMin = R1 ($stut / ($tot / 60000.0)) }
+        # 끊김: 바로 앞 프레임들의 이동 평균보다 2.5배 넘게 긴 프레임(장면이 무거워져 FPS가 천천히 내려가는 건 끊김이 아님). 최소 25ms
+        # 이동 평균 창 = √(평균 프레임 시간)×10 프레임, 앞 프레임의 3배가 넘는 튀는 값은 앞 값으로 대신 넣어 평균이 끌려가지 않게 (CapFrameX 와 같은 정의)
+        $win = [math]::Max(1, [int][math]::Round([math]::Sqrt($tot / $n) * 10))
+        $stut = 0; $stutMs = 0.0; $lowMs = 0.0; $ws = 0.0; $contrib = New-Object 'double[]' $n
+        for ($k = 0; $k -lt $n; $k++) {
+          $x = $arr[$k]; $cv = $x; if ($k -gt 0 -and $x -gt $arr[$k - 1] * 3) { $cv = $arr[$k - 1] }
+          $contrib[$k] = $cv; $ws += $cv; if ($k -ge $win) { $ws -= $contrib[$k - $win] }
+          $ma = $ws / [math]::Min($k + 1, $win)
+          if ($x -gt [math]::Max(2.5 * $ma, 25)) { $stut++; $stutMs += $x } elseif ($x -gt 1000.0 / 60) { $lowMs += $x }
+        }
+        # 프레임 고르기: 연속 프레임 시간 차이 2ms 미만(부드러움)·8ms 이상(덜컥거림) 비율
+        $dSmooth = 0; $dRough = 0
+        for ($k = 1; $k -lt $n; $k++) { $d = [math]::Abs($arr[$k] - $arr[$k - 1]); if ($d -lt 2) { $dSmooth++ } elseif ($d -ge 8) { $dRough++ } }
+        $fps = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($s1 / $w1)); low01 = R1 (1000.0 / ($s01 / $w01)); p50ms = R1 $med; p99ms = R1 (& $p 0.99); maxms = R1 $srt[$n - 1]; stutters = $stut; stutterPerMin = R1 ($stut / ($tot / 60000.0)); stutterTimePct = R1 ($stutMs * 100 / $tot); below60Pct = R1 ($lowMs * 100 / $tot); smoothPct = R1 ($dSmooth * 100 / [math]::Max(1, $n - 1)); roughPct = R1 ($dRough * 100 / [math]::Max(1, $n - 1)) }
+        $e = $byApp[$pick]
+        if ($e.cbn -gt 0) { $cpuBusyRatio = R1 (($e.cb / $e.cbn) / ($tot / $n) * 100) }
+        $pres = [ordered]@{}
+        if ($e.modes.Count) { $top = @($e.modes.GetEnumerator() | Sort-Object Value -Descending)[0]; $pres.mode = [string]$top.Key; $pres.modePct = R1 ($top.Value * 100 / $n) }
+        if ($e.syncN -gt 0) { $pres.vsync = ($e.sync / $e.syncN) -ge 0.9 }
+        if ($e.tearN -gt 0) { $pres.tearing = ($e.tear / $e.tearN) -ge 0.5 }
+        if ($e.dispN -gt 0) { $pres.droppedPct = R1 ($e.drop * 100 / $e.dispN); $pres.displayedFps = R1 (($e.dispN - $e.drop) * 1000.0 / $tot) }
+        if ($e.aen -gt 0) { $pres.animErrMs = [math]::Round($e.ae / $e.aen, 2) }
+        if ($pres.Count) { $present = $pres }
+        if ($e.lat.Count -ge 20) { $la = $e.lat.ToArray(); [Array]::Sort($la); $latency = [ordered]@{ n = $la.Length; med = R1 $la[[int][math]::Floor(($la.Length - 1) / 2)]; p95 = R1 $la[[int][math]::Floor(($la.Length - 1) * 0.95)] } }
         # 1초 단위 타임라인
         $acc = 0.0; $bucket = 0; $cnt = 0; $mxf = 0.0
         foreach ($x in $arr) {
@@ -484,13 +566,22 @@ if ($null -ne $gu) {
   else { $bottle = '여유 있음' }
 }
 if ($null -ne $gpuBusyRatio) { if ($gpuBusyRatio -ge 90) { $bottle = '그래픽' } elseif ($gpuBusyRatio -lt 70 -and $bottle -eq '그래픽') { $bottle = 'CPU 또는 게임 엔진' } }
+if ($null -ne $gpuBusyRatio -and $null -ne $cpuBusyRatio -and $gpuBusyRatio -lt 75 -and $cpuBusyRatio -ge 85 -and -not $capAt) { $bottle = 'CPU' }
 if ($fps) {
   if ($hz -and $fps.avg -lt $hz * 0.9 -and -not $capAt) { [void]$verd.Add(('평균 {0}fps로 모니터 {1}Hz보다 낮음 (병목: {2})' -f $fps.avg, $hz, $bottle)) }
   # 60~165 에 묶이고 모니터가 더 빠르면 보통 게임 옵션의 FPS 제한·수직 동기화 설정 (200·240·300 은 게임 엔진 상한인 경우가 많아 알리지 않음)
   if ($capAt -and $hz -and $capAt -lt $hz * 0.9 -and $capAt -le 165) { [void]$verd.Add(('FPS가 {0}에 묶여 있음(모니터 {1}Hz) - 게임 옵션의 FPS 제한·수직 동기화, 그래픽 드라이버의 최대 프레임 속도 설정 확인' -f $capAt, $hz)) }
   if ($fps.stutterPerMin -ge 6) { [void]$verd.Add(('끊김(스터터) 분당 {0}회 - 저장 장치·백그라운드 프로그램·램 확인' -f $fps.stutterPerMin)) }
   if ($fps.low1 -lt $fps.avg * 0.5) { [void]$verd.Add(('1% 최저 {0}fps가 평균의 절반 미만 - 순간 프레임 급락' -f $fps.low1)) }
+  if ($fps.stutterTimePct -ge 2 -and $fps.stutterPerMin -lt 6) { [void]$verd.Add(('끊긴 프레임이 전체 시간의 {0}% - 짧지만 큰 멈춤, 저장 장치·백그라운드 프로그램 확인' -f $fps.stutterTimePct)) }
+  if ($fps.roughPct -ge 10) { [void]$verd.Add(('프레임 시간이 고르지 않음(앞 프레임과 8ms 넘게 차이 {0}%) - 화면이 덜컥거려 보일 수 있음' -f $fps.roughPct)) }
 }
+if ($present) {
+  if ($present.mode -match 'Copy') { [void]$verd.Add(('게임이 창 모드(복사 방식: {0})로 실행 중 - 게임 옵션을 전체 화면으로 바꾸면 FPS·입력 지연이 좋아져요' -f $present.mode)) }
+  if ($present.vsync -and $fps -and $hz -and $fps.avg -lt $hz * 0.9) { [void]$verd.Add('수직 동기화(V-Sync) 켜짐 + FPS가 주사율보다 낮음 - 프레임이 반토막으로 떨어지거나 입력 지연이 커질 수 있어요. 게임·드라이버에서 끄세요') }
+  if ($null -ne $present.droppedPct -and $present.droppedPct -ge 10 -and $fps -and $hz -and $fps.avg -lt $hz) { [void]$verd.Add(('화면에 못 나간 프레임 {0}% (FPS가 주사율보다 낮은데도) - 창 모드·수직 동기화·오버레이 프로그램 확인' -f $present.droppedPct)) }
+}
+if ($latency -and $latency.med -ge 50) { [void]$verd.Add(('입력 지연(마우스·키보드→화면) 중간 {0}ms - 게임 옵션의 저지연 모드(엔비디아 리플렉스 등)·전체 화면·수직 동기화 끄기 확인' -f $latency.med)) }
 if ($gpu.tempMax -ge 85) { [void]$verd.Add(('그래픽카드 최고 {0}°C - 먼지 청소·팬 확인' -f $gpu.tempMax)) }
 if ($gpu.clockStart -and $gpu.clockEnd -and $gpu.clockEnd -lt $gpu.clockStart * 0.9 -and $gpu.tempMax -ge 80) { [void]$verd.Add(('그래픽 클럭이 {0}→{1}MHz로 떨어짐 - 발열로 성능 저하(스로틀링) 의심' -f $gpu.clockStart, $gpu.clockEnd)) }
 # CPU 클럭: 처음(4~18초)과 마지막 1/3 비교. 28초쯤부터 크게 떨어지면 PL1(장기 전력) 제한이나 발열 의심
@@ -519,7 +610,7 @@ $result = [ordered]@{
   v = 1; kind = 'game'; seat = $seatVal; computer = $computer; time = $stamp.ToString('yyyy-MM-dd HH:mm'); durationS = $Seconds
   app = $(if ($pmApp) { $pmApp } else { $gameExe }); admin = $isAdmin; pmUsed = [bool]$pm; pmNote = $pmNote
   cpuName = $cpuName; gpuName = $gpuName; ramGB = $ramGB; hz = $hz; resW = $resW; resH = $resH
-  fps = $fps; gpuBusyPct = $gpuBusyRatio; bottleneck = $bottle
+  fps = $fps; gpuBusyPct = $gpuBusyRatio; cpuBusyPct = $cpuBusyRatio; present = $present; latency = $latency; bottleneck = $bottle
   cpu = [ordered]@{ avg = (Avg $cpuA); max = (Mx $cpuA); coreAvg = (Avg $coreA); coreMax = (Mx $coreA); clockStart = $clkStart; clockEnd = $clkEnd }
   gpu = $gpu; mem = [ordered]@{ avg = (Avg $memA); max = (Mx $memA) }; ping = $ping
   tl = [ordered]@{ vram = [object[]]$nvM; power = [object[]]$nvP; clk = [object[]]$clkA; fps = [object[]]$fpsTl; ftMax = [object[]]$ftMaxTl; cpu = [object[]]$cpuA; core = [object[]]$coreA; gpu = [object[]]$gpuUse; temp = [object[]]$nvT; mem = [object[]]$memA; gw = [object[]]@($tl | ForEach-Object { $_.gw }); ext = [object[]]@($tl | ForEach-Object { $_.ext }) }
@@ -532,7 +623,15 @@ Say '==============================================' Cyan
 Say ('  게임: {0}' -f $result.app)
 if ($fps) {
   Say ('  평균 {0}fps · 1% 최저 {1}fps · 0.1% 최저 {2}fps' -f $fps.avg, $fps.low1, $fps.low01) Green
-  Say ('  프레임 시간 중간 {0}ms · 상위 1% {1}ms · 최대 {2}ms · 끊김 {3}회' -f $fps.p50ms, $fps.p99ms, $fps.maxms, $fps.stutters)
+  Say ('  프레임 시간 중간 {0}ms · 상위 1% {1}ms · 최대 {2}ms · 끊김 {3}회 (끊긴 시간 {4}%)' -f $fps.p50ms, $fps.p99ms, $fps.maxms, $fps.stutters, $fps.stutterTimePct)
+  Say ('  프레임 고르기: 부드러움(앞 프레임과 2ms 미만 차이) {0}% · 덜컥거림(8ms 이상) {1}% · 60fps 아래로 떨어진 시간 {2}%' -f $fps.smoothPct, $fps.roughPct, $fps.below60Pct)
+  if ($present) {
+    $vs = '알 수 없음'; if ($null -ne $present.vsync) { $vs = $(if ($present.vsync) { '켜짐' } else { '꺼짐' }) }
+    $dp = ''; if ($null -ne $present.droppedPct) { $dp = (' · 화면에 못 나간 프레임 {0}% (화면 표시 {1}fps)' -f $present.droppedPct, $present.displayedFps) }
+    Say ('  표시 방식: {0} · 수직 동기화 {1}{2}' -f $present.mode, $vs, $dp)
+  }
+  if ($latency) { Say ('  입력 지연(마우스·키보드→화면): 중간 {0}ms · 상위 5% {1}ms' -f $latency.med, $latency.p95) }
+  if ($null -ne $gpuBusyRatio -or $null -ne $cpuBusyRatio) { Say ('  프레임 시간 중 그래픽 작업 {0}% · CPU 작업 {1}% (90% 넘는 쪽이 병목)' -f $gpuBusyRatio, $cpuBusyRatio) }
 } else { Say ('  FPS: 측정 안 됨 {0}' -f $pmNote) Yellow }
 if ($clkStart) { Say ('  CPU 실제 클럭: 처음 {0}MHz → 끝 {1}MHz' -f $clkStart, $clkEnd) }
 Say ('  CPU 평균 {0}% (가장 바쁜 코어 평균 {1}%) · 그래픽 평균 {2}% · 메모리 최고 {3}%' -f $result.cpu.avg, $result.cpu.coreAvg, $gpu.utilAvg, $result.mem.max)
