@@ -12,7 +12,9 @@ param(
   [int]$Delay = -1,
   [string]$Seat = '',
   [string]$Share = '',
-  [switch]$NoGui
+  [switch]$NoGui,
+  # bat 이 관리자 권한으로 다시 띄운 것인지(bat 이 붙임: 권한 요청을 두 번 하지 않게)
+  [switch]$PcbElevated
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -27,12 +29,28 @@ $script:capture = $false; $script:capLines = New-Object System.Collections.Array
 $gui = $false
 # 콘솔 창 보이기/숨기기(bat 은 콘솔을 숨긴 채 시작함. 창 화면을 못 쓰면 콘솔을 다시 보여 줌)
 $script:conOk = $false
-try { Add-Type -Name Win -Namespace PcbCon -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);' -ErrorAction Stop; $script:conOk = $true } catch {}
-function ShowConsole { if (-not $script:conOk) { return }; try { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 5) } } catch {} }
+try { Add-Type -Name Win -Namespace PcbCon -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] list, uint n);' -IgnoreWarnings -ErrorAction Stop; $script:conOk = $true } catch {}
+function ShowConsole { if (-not $script:conOk) { return $false }; try { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 5); return $true } } catch {}; return $false }
+# 콘솔로 진행해야 하는데 bat 이 숨긴 콘솔을 다시 보여 줄 수 없으면(보안 정책으로 Add-Type 이 막힌 PC 등) 보이지 않는 창에서 입력을 기다리지 않게 끝냄 → bat 이 오류 창을 띄움
+function NeedConsole { if (-not (ShowConsole) -and $env:PCB_HIDE) { exit 1 } }
 # 지금 맨 앞에 있는 창의 프로세스 번호(측정 중 게임을 내리고 다른 창을 본 시간을 세는 데 씀)
 function FgPid { if (-not $script:conOk) { return $null }; try { $h = [PcbCon.Win]::GetForegroundWindow(); if ($h -eq [IntPtr]::Zero) { return $null }; $fp = [uint32]0; [void][PcbCon.Win]::GetWindowThreadProcessId($h, [ref]$fp); if ($fp -gt 0) { return [int]$fp } } catch {}; return $null }
 if (-not $NoGui) { try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; [System.Windows.Forms.Application]::EnableVisualStyles(); $gui = $true } catch { $gui = $false } }
-if (-not $gui) { ShowConsole }
+if (-not $gui) { NeedConsole }
+# 바로가기(인수 포함)·관리자 권한으로 실행 등으로 cmd 가 이 프로그램만을 위해 콘솔을 만든 경우(콘솔에 cmd·PowerShell 뿐)에도 콘솔을 숨김.
+# PowerShell·명령 프롬프트 창에서 실행했으면 그 창(콘솔을 같이 쓰는 프로그램이 더 있음)은 그대로 둠
+if ($gui -and $env:PCB_MAYHIDE -and -not $env:PCB_HIDE -and $script:conOk) {
+  try { $cl = New-Object 'uint32[]' 8; if ([PcbCon.Win]::GetConsoleProcessList($cl, 8) -le 2) { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 0); $env:PCB_HIDE = 'self' } } } catch {}
+}
+# 한 번에 하나만: 측정 중에 또 실행하면 두 번째 PresentMon 이 첫 번째 측정을 끊어 버림
+$script:mtx = $null; $own = $true
+try { $script:mtx = New-Object System.Threading.Mutex($false, 'Local\pcbang_game_test'); $own = $script:mtx.WaitOne(0) }
+catch { $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }; $own = -not ($ex -is [System.UnauthorizedAccessException]) }
+if (-not $own) {
+  $msg = '실전 게임 테스트가 이미 실행 중이에요. 먼저 띄운 창(작업 표시줄)을 확인하세요.'
+  if ($gui) { try { [void][System.Windows.Forms.MessageBox]::Show($msg, 'PC방 실전 게임 테스트') } catch {} } else { Say $msg Yellow; if ($env:PCB_BAT) { try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} } }
+  exit 0
+}
 $uiFont = $null; $uiBig = $null
 if ($gui) { $uiFont = New-Object System.Drawing.Font('Malgun Gothic', 10); $uiBig = New-Object System.Drawing.Font('Malgun Gothic', 14, [System.Drawing.FontStyle]::Bold) }
 function UiLabel($form, $text, $x, $y, $w, $h) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.SetBounds($x, $y, $w, $h); $form.Controls.Add($l); return $l }
@@ -64,7 +82,14 @@ function ShowSettings($seatDefault, $admin) {
   $o = @{ seconds = $sec; seat = $tb.Text.Trim(); delay = [int]$nd.Value }
   $f.Dispose(); return $o
 }
-$script:pf = $null; $script:abort = $false; $script:pfAllowClose = $false; $script:pCancel = $null; $script:pPhase = $null; $script:pBar = $null; $script:pLive = $null
+$script:pf = $null; $script:abort = $false; $script:pfAllowClose = $false; $script:pCancel = $null; $script:pPhase = $null; $script:pBar = $null; $script:pLive = $null; $script:stage = 'prep'
+# [취소]·창 닫기: 측정 전에는 바로 취소, 측정 중에는 물어보고 멈춤(기록은 버림), 결과 정리 중에는 무시
+function AskStop {
+  if ($script:abort -or $script:stage -eq 'post') { return }
+  if ($script:stage -ne 'measure') { $script:abort = $true; return }
+  $a = [System.Windows.Forms.MessageBox]::Show($script:pf, '측정을 멈출까요? 지금까지 기록은 저장되지 않아요.', 'PC방 실전 게임 테스트', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question, [System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+  if ($a -eq [System.Windows.Forms.DialogResult]::Yes) { $script:abort = $true }
+}
 function ShowProgress {
   $f = New-Object System.Windows.Forms.Form
   $f.Text = 'PC방 실전 게임 테스트 - 측정 중'; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.Font = $uiFont
@@ -75,8 +100,8 @@ function ShowProgress {
   [void](UiLabel $f '이 창은 그대로 두고 게임을 하세요. 시작·끝날 때 "삑" 소리가 나요.' 18 150 430 30)
   $f.ClientSize = New-Object System.Drawing.Size(460, 232)
   $script:pCancel = UiButton $f '취소' 350 186 92
-  $script:pCancel.Add_Click({ $script:abort = $true })
-  $f.Add_FormClosing({ param($s, $e) if (-not $script:pfAllowClose) { $e.Cancel = $true; if ($script:pCancel.Enabled) { $script:abort = $true } } })
+  $script:pCancel.Add_Click({ AskStop })
+  $f.Add_FormClosing({ param($s, $e) if (-not $script:pfAllowClose) { $e.Cancel = $true; AskStop } })
   $f.Show(); [System.Windows.Forms.Application]::DoEvents()
   $script:pf = $f
 }
@@ -101,10 +126,12 @@ function ShowResult($res, $lines, $code, $filePath) {
   $b1 = UiButton $f '결과 코드 복사' 18 492 130; $b1.Anchor = 'Bottom, Left'
   $b1.Add_Click({ try { Set-Clipboard -Value $code -ErrorAction Stop; $msg.Text = '복사했어요. 웹 앱 [실전 테스트]에 붙여넣으세요.' } catch { try { $code | clip.exe; $msg.Text = '복사했어요.' } catch { $msg.Text = '복사하지 못했어요.' } } }.GetNewClosure())
   $b2 = UiButton $f '결과 파일 위치' 154 492 130; $b2.Anchor = 'Bottom, Left'
-  $b2.Add_Click({ if ($filePath -and (Test-Path -LiteralPath $filePath)) { Start-Process explorer.exe ('/select,"{0}"' -f $filePath) } else { $msg.Text = '결과 파일이 없어요.' } }.GetNewClosure())
+  $b2.Add_Click({ if ($filePath -and (Test-Path -LiteralPath $filePath)) { $f.TopMost = $false; Start-Process explorer.exe ('/select,"{0}"' -f $filePath) } else { $msg.Text = '결과 파일이 없어요.' } }.GetNewClosure())
   $web = Join-Path $base 'index.html'
   $b3 = UiButton $f '웹 앱 열기' 290 492 110; $b3.Anchor = 'Bottom, Left'
-  $b3.Add_Click({ if (Test-Path -LiteralPath $web) { Start-Process $web } else { $msg.Text = '이 폴더에 index.html(웹 앱)이 없어요.' } }.GetNewClosure())
+  # 결과 창은 게임 위에 뜨도록 맨 위에 두지만, 버튼으로 연 탐색기·브라우저가 그 뒤에 깔리지 않게 그때는 내림.
+  # 관리자 권한으로 실행 중이라 브라우저를 직접 띄우면 브라우저까지 관리자 권한이 됨 → 일반 권한으로 도는 탐색기에 열어 달라고 맡김
+  $b3.Add_Click({ if (Test-Path -LiteralPath $web) { $f.TopMost = $false; Start-Process explorer.exe ('"{0}"' -f $web) } else { $msg.Text = '이 폴더에 index.html(웹 앱)이 없어요.' } }.GetNewClosure())
   $b4 = UiButton $f '닫기' 482 492 100; $b4.Anchor = 'Bottom, Right'; $b4.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.AcceptButton = $b4
   [void]$f.ShowDialog(); $f.Dispose()
 }
@@ -148,7 +175,7 @@ if ($Share) { $Share = $Share.Trim().Trim('"').TrimEnd('\', '"').Trim() }
 # ---------- 측정 시간 ----------
 if ($Seconds -le 0) {
   $set = $null
-  if ($gui) { try { $set = ShowSettings $seatVal $isAdmin; if ($null -eq $set) { Say '취소했어요.'; exit 0 } } catch { $gui = $false; ShowConsole; $set = $null } }
+  if ($gui) { try { $set = ShowSettings $seatVal $isAdmin; if ($null -eq $set) { Say '취소했어요.'; exit 0 } } catch { $gui = $false; NeedConsole; $set = $null } }
   if ($set) {
     $Seconds = $set.seconds; if ($Delay -lt 0) { $Delay = $set.delay }
     if ($set.seat) { if ($set.seat -match '^\d{1,9}$') { $seatVal = [int]$set.seat } else { $seatVal = $set.seat } }
@@ -162,273 +189,90 @@ if ($Seconds -lt 20) { $Seconds = 20 }
 if ($Seconds -gt 900) { $Seconds = 900 }
 if ($Delay -lt 0) { $Delay = 20 }
 
-# ---------- PresentMon 준비 ----------
-$pm = $null; $pmNote = $null
-if (-not $isAdmin) { $pmNote = '관리자 권한이 아님(bat 을 실행할 때 나오는 권한 요청에서 [예])' }
-function FindPM {
-  $ver = { if ($_.Name -match '(\d+(\.\d+)+)') { try { [version]$matches[1] } catch { [version]'0.0' } } else { [version]'0.0' } }
-  $c = @(Get-ChildItem -Path $base -Filter 'PresentMon*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'arm' } | Sort-Object $ver -Descending)
-  if ($c.Count) { return $c[0].FullName }
-  $c = @(Get-ChildItem -Path $env:TEMP -Filter 'PresentMon*-x64.exe' -ErrorAction SilentlyContinue | Sort-Object $ver -Descending)
-  if ($c.Count) { return $c[0].FullName }
-  return $null
-}
-if ($isAdmin) {
-  $pm = FindPM
-  if (-not $pm) {
-    Say 'FPS 측정 도구(PresentMon, 인텔 공개 프로그램)를 내려받는 중...' Yellow
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
-    $url = $null; $name = $null; $size = 0
-    try {
-      $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/GameTechDev/PresentMon/releases/latest' -TimeoutSec 15 -Headers @{ 'User-Agent' = 'pcbang-check' } -ErrorAction Stop
-      $asset = @($rel.assets | Where-Object { $_.name -match '^PresentMon-[\d\.]+-x64\.exe$' })[0]
-      if ($asset) { $url = $asset.browser_download_url; $name = $asset.name; $size = [long]$asset.size }
-    } catch {}
-    # GitHub API는 매장 IP 하나당 시간당 60회 제한 → 실패하면 고정 버전 주소
-    if (-not $url) { $name = 'PresentMon-2.6.1-x64.exe'; $url = 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/' + $name }
-    foreach ($dir in @($base, $env:TEMP)) {
-      $dest = Join-Path $dir $name; $tmp = $dest + '.tmp'
-      try {
-        Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
-        if ($size -and (Get-Item $tmp).Length -ne $size) { throw 'size' }
-        if ((Get-Item $tmp).Length -lt 100000) { throw 'small' }
-        Move-Item $tmp $dest -Force -ErrorAction Stop; $pm = $dest; break
-      } catch { Remove-Item $tmp -ErrorAction SilentlyContinue }
-    }
-    if (-not $pm) {
-      Say '  내려받지 못했어요. https://github.com/GameTechDev/PresentMon/releases 에서' Red
-      Say '  PresentMon-버전-x64.exe 를 받아 이 폴더에 넣으면 FPS도 잴 수 있어요. (이번에는 FPS 없이 진행)' Red
-      $pmNote = 'FPS 측정 도구(PresentMon)를 내려받지 못함 - 인터넷 연결을 확인하거나 이 폴더에 PresentMon-버전-x64.exe 를 넣으세요'
-    }
-  }
-}
-
-# ---------- nvidia-smi ----------
-$smi = $null
-foreach ($cand in @((Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source, "$env:SystemRoot\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe")) {
-  if ($cand -and (Test-Path $cand)) { $smi = $cand; break }
-}
-
-# ---------- 게이트웨이 ----------
-$gateway = $null
-try {
-  $rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction Stop | Sort-Object { $_.RouteMetric + [int](Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric } | Select-Object -First 1
-  if ($rt -and $rt.NextHop -match '^\d+\.\d+\.\d+\.\d+$' -and $rt.NextHop -ne '0.0.0.0') { $gateway = $rt.NextHop }
-} catch {}
-if (-not $gateway) {
-  $cfg = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' | Where-Object { $_.DefaultIPGateway } | Select-Object -First 1
-  if ($cfg) { $gateway = @($cfg.DefaultIPGateway | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' })[0] }
-}
-$extHost = '168.126.63.1'
-
-# ---------- 대기 ----------
-Say ''
-Say ("게임을 켜고 실제로 플레이하세요. {0}초 뒤에 측정을 시작해서 {1}초 동안 기록해요." -f $Delay, $Seconds) Green
-Say '시작·끝날 때 "삑" 소리가 나요. 측정 중에는 게임만 하세요(이 창은 그대로 두세요).'
-try { $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor; $null = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%'" } catch {}
-if ($gui) { try { ShowProgress } catch { $gui = $false; ShowConsole } }
-for ($i = $Delay; $i -gt 0; $i--) {
-  Write-Host -NoNewline ("`r  시작까지 {0,3}초  " -f $i)
-  if ($gui) {
-    SetProgress ('시작까지 {0}초 - 게임을 켜고 플레이하세요' -f $i) (($Delay - $i) * 100 / $Delay) '측정이 시작되면 게임만 하세요.'; GuiPump 1000
-    if ($script:abort) { $script:pfAllowClose = $true; try { $script:pf.Close(); $script:pf.Dispose() } catch {}; Say '취소했어요.'; exit 0 }
-  } else { Start-Sleep -Seconds 1 }
-}
-if ($gui -and $script:pCancel) { try { $script:pCancel.Enabled = $false; $script:pCancel.Text = '측정 중' } catch {} }
-Write-Host ''
-try { [Console]::Beep(880, 250) } catch {}
-
-# ---------- 측정 시작 ----------
-$stamp = Get-Date
-$pmCsv = Join-Path $env:TEMP ("pcbang_pm_{0}.csv" -f $PID)
-$nvCsv = Join-Path $env:TEMP ("pcbang_nv_{0}.csv" -f $PID)
-Remove-Item $pmCsv, $nvCsv -ErrorAction SilentlyContinue
-$pmProc = $null
-if ($pm) {
-  # PresentMon 1.x~2.x 모두 -옵션 형식을 받음. 다른 프로그램 세션을 건드리지 않게 전용 세션 이름 사용
-  $pmArgs = @('-output_file', ('"{0}"' -f $pmCsv), '-timed', ($Seconds + 1), '-terminate_after_timed', '-session_name', 'pcbang_game', '-stop_existing_session')
-  try { $pmProc = Start-Process -FilePath $pm -ArgumentList $pmArgs -WindowStyle Hidden -PassThru -ErrorAction Stop } catch { $pmProc = $null; $pmNote = 'PresentMon 을 실행하지 못함(백신·보안 프로그램이 막았는지 확인)' }
-  # 끝난 뒤 종료 코드를 읽으려면 핸들을 미리 잡아 둬야 함(PowerShell 5.1)
-  if ($pmProc) { try { $null = $pmProc.Handle } catch {} }
-}
-$nvProc = $null; $nvInfo = $null; $rsnField = $null
-if ($smi) {
-  # 그래픽카드 고정 정보(이름·드라이버·VRAM 총량·전력 한도·PCIe 최대)
+# ---------- 진행 창 ----------
+# 설정 창을 닫자마자 띄움: 측정 도구를 내려받는 동안(인터넷이 느리면 1~2분) 아무 창도 없으면 다시 실행하게 됨
+if ($gui) { try { ShowProgress; SetProgress '준비 중...' 0 'FPS 측정 도구·그래픽카드 정보를 확인하고 있어요.' } catch { $gui = $false; NeedConsole } }
+# 기다리는 동안에도 창이 멈추지 않게(콘솔 모드는 그냥 쉼)
+function Pump($ms) { if ($gui) { GuiPump $ms } else { Start-Sleep -Milliseconds $ms } }
+# 측정 전에 [취소]를 눌렀으면 끝냄
+function Bail { if ($script:abort) { $script:pfAllowClose = $true; try { if ($script:pf) { $script:pf.Close(); $script:pf.Dispose() } } catch {}; Say '취소했어요.'; exit 0 } }
+# 창 없이 프로그램을 실행하고 출력을 받음(기다리는 동안에도 창이 멈추지 않고, 정해진 시간이 지나면 끔)
+function RunQuiet($exe, $argStr, $ms) {
+  $o = @{ code = $null; out = ''; err = '' }
   try {
-    $si = @(& $smi '-i' '0' '--query-gpu=name,driver_version,memory.total,power.limit,pcie.link.gen.max,pcie.link.width.max' '--format=csv,noheader,nounits' 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $si.Count) { $sf = @(([string]$si[0]).Split(',') | ForEach-Object { $_.Trim() }); if ($sf.Count -ge 6) { $nvInfo = @{ name = $sf[0]; driver = $sf[1]; vramTotal = $sf[2]; powerLimit = $sf[3]; pcieGenMax = $sf[4]; pcieWidthMax = $sf[5] } } }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo($exe, $argStr)
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $to = $p.StandardOutput.ReadToEndAsync(); $te = $p.StandardError.ReadToEndAsync()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $p.HasExited -and $sw.ElapsedMilliseconds -lt $ms) { Pump 30 }
+    if (-not $p.HasExited) { try { $p.Kill() } catch {}; return $o }
+    $o.code = $p.ExitCode
+    if ($to.Wait(2000)) { $o.out = [string]$to.Result }
+    if ($te.Wait(2000)) { $o.err = [string]$te.Result }
   } catch {}
-  # 클럭 제한 이유: 새 드라이버는 clocks_event_reasons, 옛 드라이버는 clocks_throttle_reasons (없는 이름을 넣으면 전체 기록이 실패하므로 먼저 확인)
-  foreach ($cand in @('clocks_event_reasons.active', 'clocks_throttle_reasons.active')) {
-    try { $o = @(& $smi '-i' '0' ('--query-gpu=' + $cand) '--format=csv,noheader' 2>$null); if ($LASTEXITCODE -eq 0 -and ([string]$o[0]) -match '0x[0-9a-fA-F]+') { $rsnField = $cand; break } } catch {}
-  }
-  $q = 'temperature.gpu,utilization.gpu,clocks.sm,power.draw,fan.speed,memory.used,clocks.mem,pstate'
-  if ($rsnField) { $q += ',' + $rsnField }
-  try { $nvProc = Start-Process -FilePath $smi -ArgumentList @('-i', '0', ('--query-gpu=' + $q), '--format=csv,noheader,nounits', '-l', '1', '-f', ('"{0}"' -f $nvCsv)) -WindowStyle Hidden -PassThru -ErrorAction Stop } catch { $nvProc = $null }
+  return $o
 }
 
-$tl = New-Object System.Collections.ArrayList
-$gpuByPid = @{}
-$gameSrv = $null
-$pingGw = New-Object System.Net.NetworkInformation.Ping; $pingEx = New-Object System.Net.NetworkInformation.Ping; $pingGs = New-Object System.Net.NetworkInformation.Ping
-$swAll = [System.Diagnostics.Stopwatch]::StartNew()
-# 실시간 FPS: PresentMon 이 기록 중인 CSV 에서 새로 쓰인 줄만 읽어 지난 1초 남짓의 FPS 계산(파일은 공유 모드로 열어 PresentMon 을 방해하지 않음)
-$script:lvPos = 0; $script:lvBuf = ''; $script:lvIx = $null; $script:lvDec = [System.Text.Encoding]::UTF8.GetDecoder()
-function LiveFps {
-  if (-not $pmProc -or -not (Test-Path -LiteralPath $pmCsv)) { return $null }
-  $fs = $null; $rd = 0; $buf = $null
-  try {
-    $fs = [System.IO.File]::Open($pmCsv, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
-    if ($fs.Length -le $script:lvPos) { return $null }
-    [void]$fs.Seek($script:lvPos, [System.IO.SeekOrigin]::Begin)
-    $len = [int][math]::Min(4194304, $fs.Length - $script:lvPos)
-    $buf = New-Object byte[] $len; $rd = $fs.Read($buf, 0, $len); $script:lvPos += $rd
-  } catch { return $null } finally { if ($fs) { $fs.Close() } }
-  if ($rd -le 0) { return $null }
-  $ch = New-Object char[] ($script:lvDec.GetCharCount($buf, 0, $rd)); [void]$script:lvDec.GetChars($buf, 0, $rd, $ch, 0)
-  $lines = ($script:lvBuf + (New-Object string (,$ch))).Split([char]10)
-  $script:lvBuf = $lines[$lines.Length - 1]
-  $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
-  $cnt = @{}; $sum = @{}
-  for ($k = 0; $k -lt $lines.Length - 1; $k++) {
-    $ln = $lines[$k].TrimEnd([char]13)
-    if (-not $script:lvIx) {
-      $h = $ln.TrimStart([char]0xFEFF).Split(','); $ix = @{}; for ($j = 0; $j -lt $h.Length; $j++) { $ix[$h[$j].Trim().ToLower()] = $j }
-      $iF = $null; foreach ($cn in @('msbetweenpresents', 'frametime', 'msbetweenappstart')) { if ($ix.ContainsKey($cn)) { $iF = $ix[$cn]; break } }
-      if ($null -eq $iF -or -not $ix.ContainsKey('application')) { return $null }
-      $script:lvIx = @{ app = $ix['application']; pid = $ix['processid']; ft = $iF }; continue
-    }
-    $f = $ln.Split(','); $L = $script:lvIx
-    if ($f.Length -le $L.ft) { continue }
-    $v = 0.0; if (-not [double]::TryParse($f[$L.ft], $flt, $inv, [ref]$v) -or $v -le 0 -or $v -gt 5000) { continue }
-    $key = $f[$L.app] + '|' + $f[$L.pid]
-    if ($cnt.ContainsKey($key)) { $cnt[$key]++; $sum[$key] += $v } else { $cnt[$key] = 1; $sum[$key] = $v }
-  }
-  $best = $null
-  foreach ($key in $cnt.Keys) { if ((($key -split '\|')[0] -replace '\.exe$', '') -match $skipRx) { continue }; if (-not $best -or $cnt[$key] -gt $cnt[$best]) { $best = $key } }
-  if (-not $best -or $sum[$best] -le 0) { return $null }
-  return @{ fps = [int][math]::Round($cnt[$best] * 1000.0 / $sum[$best]); app = ($best -split '\|')[0] }
-}
-$liveMin = $null
-for ($sec = 0; $sec -lt $Seconds; $sec++) {
-    $pgGw = $null; $pgEx = $null; $pgGs = $null
-  try { if ($gateway) { $pgGw = $pingGw.SendPingAsync($gateway, 900) } } catch {}
-  try { $pgEx = $pingEx.SendPingAsync($extHost, 900) } catch {}
-  try { if ($gameSrv) { $pgGs = $pingGs.SendPingAsync($gameSrv, 900) } } catch {}
-  $smp = [ordered]@{ t = [math]::Round($swAll.Elapsed.TotalSeconds, 1); cpu = $null; core = $null; gpu = $null; mem = $null; gw = $null; ext = $null; gs = $null; clk = $null; fg = (FgPid) }
-  try {
-    $cp = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -OperationTimeoutSec 2)
-    $tot = $cp | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
-    if ($tot) { $smp.cpu = [int]$tot.PercentProcessorTime }
-    $cores = @($cp | Where-Object { $_.Name -ne '_Total' } | ForEach-Object { [int]$_.PercentProcessorTime })
-    if ($cores.Count) { $smp.core = ($cores | Measure-Object -Maximum).Maximum }
-  } catch {}
-  try {
-    $eng = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%'" -OperationTimeoutSec 2)
-    $byEng = @{}
-    foreach ($e in $eng) {
-      $u = [double]$e.UtilizationPercentage
-      $ek = ($e.Name -replace '^pid_\d+_', ''); if ($byEng.ContainsKey($ek)) { $byEng[$ek] += $u } else { $byEng[$ek] = $u }
-      if ($u -gt 0 -and $e.Name -match '^pid_(\d+)_') { $k = [int]$matches[1]; if ($gpuByPid.ContainsKey($k)) { $gpuByPid[$k] += $u } else { $gpuByPid[$k] = $u } }
-    }
-    if ($byEng.Count) { $smp.gpu = [int][math]::Min(100, ($byEng.Values | Measure-Object -Maximum).Maximum) }
-  } catch {}
-  # CPU 실제 클럭(MHz) = 기본 클럭 × 성능% (관리자 권한 없이 읽는 성능 카운터)
-  try { $pi = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -OperationTimeoutSec 2; if ($pi -and $pi.ProcessorFrequency) { $smp.clk = [int]([double]$pi.ProcessorFrequency * [double]$pi.PercentProcessorPerformance / 100) } } catch {}
-  try { $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 2; $smp.mem = [int](100 - [double]$os.FreePhysicalMemory / [double]$os.TotalVisibleMemorySize * 100) } catch {}
-  # 게임 서버(TCP) 찾기: 10초마다, 그래픽을 가장 많이 쓰는 프로세스의 연결 중 웹(80/443)이 아닌 공인 IP
-  if (-not $gameSrv -and ($sec % 10) -eq 5 -and $gpuByPid.Count) {
-    try {
-      $gpid = ($gpuByPid.GetEnumerator() | Sort-Object Value -Descending | Where-Object { $pn = (Get-Process -Id $_.Key -ErrorAction SilentlyContinue).ProcessName; $pn -and $pn -notmatch $skipRx } | Select-Object -First 1).Key
-      if ($gpid) {
-        $cn = @(Get-NetTCPConnection -OwningProcess $gpid -State Established -ErrorAction Stop | Where-Object { $_.RemotePort -ne 443 -and $_.RemotePort -ne 80 -and $_.RemoteAddress -match '^\d+\.\d+\.\d+\.\d+$' -and $_.RemoteAddress -notmatch '^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)' })
-        if ($cn.Count) { $gameSrv = $cn[0].RemoteAddress }
-      }
-    } catch {}
-  }
-  foreach ($pair in @(@('gw', $pgGw), @('ext', $pgEx), @('gs', $pgGs))) {
-    $tk = $pair[1]
-    if ($tk) { try { if ($tk.Wait(1000)) { $r = $tk.Result; if ($r.Status -eq 'Success') { $smp[$pair[0]] = [int]$r.RoundtripTime } else { $smp[$pair[0]] = -1 } } else { $smp[$pair[0]] = -1 } } catch { $smp[$pair[0]] = -1 } }
-  }
-  [void]$tl.Add($smp)
-  $left = $Seconds - $sec - 1
-  $pingTxt = '-'; if ($null -ne $smp.gw -and $smp.gw -ge 0) { $pingTxt = ('{0}ms' -f $smp.gw) } elseif ($smp.gw -eq -1) { $pingTxt = '손실' }
-  $lv = $null; try { $lv = LiveFps } catch {}
-  $fpsTxt = '-'; if ($lv) { $fpsTxt = [string]$lv.fps; if ($sec -ge 3 -and ($null -eq $liveMin -or $lv.fps -lt $liveMin)) { $liveMin = $lv.fps } }
-  Write-Host -NoNewline ("`r  남은 {0,3}초 | FPS {5,4} | CPU {1,3}% | 그래픽 {2,3}% | 메모리 {3,3}% | 게이트웨이 {4}      " -f $left, $smp.cpu, $smp.gpu, $smp.mem, $pingTxt, $fpsTxt)
-  if ($gui) {
-    $fl = '실시간 FPS: 측정 중에는 나오지 않을 수 있어요(끝나면 정확히 계산해요)'
-    if ($lv) { $fl = ('실시간 FPS {0}   (가장 낮았던 {1})   {2}' -f $lv.fps, $liveMin, $lv.app) } elseif (-not $pmProc) { $fl = 'FPS 측정 안 함'; if ($pmNote) { $fl += ' - ' + $pmNote } }
-    SetProgress ('측정 중 - 남은 {0}초' -f $left) (($sec + 1) * 100 / $Seconds) ("{4}`r`nCPU {0}%   그래픽 {1}%   메모리 {2}%   게이트웨이 핑 {3}" -f $smp.cpu, $smp.gpu, $smp.mem, $pingTxt, $fl)
-  }
-  $rest = ($sec + 1) * 1000 - [int]$swAll.ElapsedMilliseconds
-  if ($rest -gt 0) { if ($gui) { GuiPump $rest } else { Start-Sleep -Milliseconds $rest } }
-  elseif ($rest -lt -1500) {
-    # 측정이 1.5초 넘게 밀리면(성능 카운터 응답 지연 등) 건너뛴 초를 빈 칸으로 채워 그래프 시간축을 FPS 그래프와 맞춤
-    $nsec = [int][math]::Floor($swAll.ElapsedMilliseconds / 1000) - 1
-    for ($m = $sec + 1; $m -le $nsec -and $m -lt $Seconds; $m++) { [void]$tl.Add([ordered]@{ t = $m; cpu = $null; core = $null; gpu = $null; mem = $null; gw = $null; ext = $null; gs = $null; clk = $null; fg = $null }) }
-    $sec = $nsec
-  }
-}
-Write-Host ''
-try { [Console]::Beep(660, 200); [Console]::Beep(990, 300) } catch {}
-Say '측정 끝. 결과를 정리하는 중...' Yellow
-if ($gui) { SetProgress '측정 끝 - 결과를 정리하는 중...' 100 '' }
-
-if ($pmProc) { try { Wait-Process -Id $pmProc.Id -Timeout 15 -ErrorAction Stop } catch { try { Stop-Process -Id $pmProc.Id -Force } catch {} } }
-$pcieNow = $null
-if ($smi) { try { $pc = @(& $smi '-i' '0' '--query-gpu=pcie.link.gen.current,pcie.link.width.current' '--format=csv,noheader,nounits' 2>$null); if ($LASTEXITCODE -eq 0 -and $pc.Count) { $pf = @(([string]$pc[0]).Split(',') | ForEach-Object { $_.Trim() }); if ($pf.Count -ge 2) { $pcieNow = @{ gen = $pf[0]; width = $pf[1] } } } } catch {} }
-if ($nvProc) { try { Stop-Process -Id $nvProc.Id -Force } catch {}; try { Wait-Process -Id $nvProc.Id -Timeout 3 } catch {} }
-try { $pingGw.Dispose(); $pingEx.Dispose(); $pingGs.Dispose() } catch {}
-
-# 그래픽을 가장 많이 쓴 프로세스 = 게임
-$gamePid = $null; $gameExe = $null
-try {
-  foreach ($kv in ($gpuByPid.GetEnumerator() | Sort-Object Value -Descending)) {
-    $pn = (Get-Process -Id $kv.Key -ErrorAction SilentlyContinue).ProcessName
-    if ($pn -and $pn -notmatch $skipRx) { $gamePid = [int]$kv.Key; $gameExe = $pn + '.exe'; break }
-  }
-} catch {}
-
-# ---------- PresentMon 결과 해석 ----------
-# 프레임이 수십만 줄이라 PowerShell 5.1 로 한 줄씩 읽으면 수십 초 걸리고 창이 멈춤 → C# 으로 읽고 계산(같은 방식).
-# 컴파일이 안 되는 PC(보안 정책 등)는 아래 PowerShell 방식으로 대신 계산(PCB_PM_PS=1 이면 일부러 PowerShell 방식: 검사용)
+# ---------- PresentMon 결과 계산(C#) ----------
+# 프레임이 수십만 줄이라 PowerShell 5.1 로 한 줄씩 읽으면 수십 초 걸리고 창이 멈춤 → C# 으로 읽고 계산(아래 PowerShell 방식과 같은 계산).
+# 컴파일이 안 되는 PC(보안 정책 등)는 PowerShell 방식으로 대신 계산(PCB_PM_PS=1 이면 일부러 PowerShell 방식: 검사용)
+# PcbJob: 이 프로그램이 띄운 측정 도구(PresentMon·nvidia-smi)를, 이 프로그램이 어떻게 끝나든(작업 관리자로 강제 종료해도) 같이 끄도록 묶음
 $pmSrc = @'
+#pragma warning disable 0169, 0414, 0649
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-public class PcbPmEntry {
-  public List<double> ft = new List<double>(); public int gapN;
+using System.Runtime.InteropServices;
+using System.Text;
+public class PcbPmAgg {
   public double gb; public int gbn; public double cb; public int cbn;
   public Dictionary<string, int> modes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
   public int sync, syncN, tear, tearN, drop, dispN;
   public List<double> lat = new List<double>(); public double ae; public int aen;
 }
+public class PcbPmEntry {
+  public List<double> ft = new List<double>(); public List<double> ts = new List<double>(); public int gapN, nw;
+  public PcbPmAgg a = new PcbPmAgg(), w = new PcbPmAgg();
+}
 public class PcbPmStats {
-  public int n, w1, w01, stut, smooth, rough, frz;
+  public int n, w1, w01, stut, smooth, rough, frz, band, hid; public bool abs;
   public double tot, med, p99, max, s1, s01, stutMs, lowMs, frzMax, gapMs;
   public int[] fpsTl = new int[0]; public double[] ftMaxTl = new double[0];
 }
 public static class PcbPm {
+  public static bool TsAbs;
   static int Col(Dictionary<string, int> ix, params string[] names) { foreach (string nm in names) { int v; if (ix.TryGetValue(nm, out v)) return v; } return -1; }
   static bool Num(string[] f, int i, out double v) { v = 0; return i >= 0 && f.Length > i && double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v); }
-  public static Dictionary<string, PcbPmEntry> Read(string path) {
+  static void Acc(PcbPmAgg x, string[] f, int[] c) {
+    double g;
+    if (Num(f, c[0], out g)) { x.gb += g; x.gbn++; }
+    if (Num(f, c[1], out g)) { x.cb += g; x.cbn++; }
+    if (c[2] >= 0 && f.Length > c[2]) { string m = f[c[2]]; if (m.Length > 0 && !string.Equals(m, "NA", StringComparison.OrdinalIgnoreCase)) { int k; x.modes.TryGetValue(m, out k); x.modes[m] = k + 1; } }
+    if (c[3] >= 0 && f.Length > c[3]) { int si; if (int.TryParse(f[c[3]], out si)) { x.syncN++; if (si > 0) x.sync++; } }
+    if (c[4] >= 0 && f.Length > c[4]) { if (f[c[4]] == "1") { x.tear++; x.tearN++; } else if (f[c[4]] == "0") x.tearN++; }
+    if (c[5] >= 0 && f.Length > c[5]) { x.dispN++; if (f[c[5]] == "1") x.drop++; }
+    else if (c[6] >= 0 && f.Length > c[6]) { x.dispN++; if (f[c[6]].Length == 0 || string.Equals(f[c[6]], "NA", StringComparison.OrdinalIgnoreCase)) x.drop++; }
+    if (c[7] >= 0 && f.Length > c[7] && x.lat.Count < 50000) { if (Num(f, c[7], out g) && g > 0 && g < 1000) x.lat.Add(g); }
+    if (Num(f, c[8], out g)) { x.ae += Math.Abs(g); x.aen++; }
+  }
+  // qpc0·qpcFreq: 측정 시작 순간의 QPC 값과 초당 QPC 수. 시각 열이 QPC 면 프레임마다 측정 시작부터 몇 초인지 계산
+  public static Dictionary<string, PcbPmEntry> Read(string path, long qpc0, double qpcFreq, int seconds) {
+    TsAbs = false;
     Dictionary<string, PcbPmEntry> by = new Dictionary<string, PcbPmEntry>(StringComparer.OrdinalIgnoreCase);
     using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-    using (StreamReader sr = new StreamReader(fs)) {
+    using (StreamReader sr = new StreamReader(fs, Encoding.UTF8, true)) {
       string h = sr.ReadLine(); if (h == null) return by;
-      string[] hdr = h.Split(','); Dictionary<string, int> ix = new Dictionary<string, int>();
+      string[] hdr = h.TrimStart('﻿').Split(','); Dictionary<string, int> ix = new Dictionary<string, int>();
       for (int k = 0; k < hdr.Length; k++) ix[hdr[k].Trim().ToLowerInvariant()] = k;
       int iApp = Col(ix, "application"), iPid = Col(ix, "processid"), iSc = Col(ix, "swapchainaddress");
       int iFt = Col(ix, "msbetweenpresents", "frametime", "msbetweenappstart", "msbetweendisplaychange");
       int iCb = Col(ix, "cpubusy"), iCw = Col(ix, "cpuwait");
-      int iGb = Col(ix, "msgpubusy", "gpubusy", "msgpuactive");
-      int iPm = Col(ix, "presentmode"), iTear = Col(ix, "allowstearing"), iSync = Col(ix, "syncinterval"), iDrop = Col(ix, "dropped");
-      int iDisp = Col(ix, "displayedtime", "msbetweendisplaychange");
-      int iLat = Col(ix, "msallinputtophotonlatency", "allinputtophotonlatency", "msclicktophotonlatency", "clicktophotonlatency");
-      int iCpuB = Col(ix, "mscpubusy", "cpubusy");
-      int iAe = Col(ix, "msanimationerror", "animationerror");
+      int[] c = new int[] { Col(ix, "msgpubusy", "gpubusy", "msgpuactive"), Col(ix, "mscpubusy", "cpubusy"), Col(ix, "presentmode"), Col(ix, "syncinterval"), Col(ix, "allowstearing"), Col(ix, "dropped"),
+        Col(ix, "displayedtime", "msbetweendisplaychange"), Col(ix, "msallinputtophotonlatency", "allinputtophotonlatency", "msclicktophotonlatency", "clicktophotonlatency"), Col(ix, "msanimationerror", "animationerror") };
+      int iQ = Col(ix, "timeinqpc", "cpustartqpc"), iS = Col(ix, "timeinseconds", "cpustarttimeinseconds", "cpustarttime"), iMs = Col(ix, "timeinms", "cpustarttimeinms");
+      TsAbs = iQ >= 0 && qpcFreq > 0;
       if (iApp < 0) return by;
       string ln;
       while ((ln = sr.ReadLine()) != null) {
@@ -441,25 +285,23 @@ public static class PcbPm {
         string key = (f.Length > iApp ? f[iApp] : "") + "|" + (iPid >= 0 && f.Length > iPid ? f[iPid] : "");
         if (iSc >= 0 && f.Length > iSc) key += "|" + f[iSc];
         PcbPmEntry e; if (!by.TryGetValue(key, out e)) { e = new PcbPmEntry(); by[key] = e; }
-        e.ft.Add(ft);
+        double t = double.NaN; long q;
+        if (iQ >= 0) { if (f.Length > iQ && long.TryParse(f[iQ], NumberStyles.Integer, CultureInfo.InvariantCulture, out q)) t = (q - qpc0) / qpcFreq; }
+        else if (iS >= 0) { if (Num(f, iS, out g)) t = g; }
+        else if (iMs >= 0) { if (Num(f, iMs, out g)) t = g * 0.001; }
+        e.ft.Add(ft); e.ts.Add(t);
+        bool inW = TsAbs && t >= 0 && t < seconds;
+        if (inW) e.nw++;
         if (ft > 5000) { e.gapN++; continue; }
-        if (Num(f, iGb, out g)) { e.gb += g; e.gbn++; }
-        if (Num(f, iCpuB, out g)) { e.cb += g; e.cbn++; }
-        if (iPm >= 0 && f.Length > iPm) { string m = f[iPm]; if (m.Length > 0 && !string.Equals(m, "NA", StringComparison.OrdinalIgnoreCase)) { int c; e.modes.TryGetValue(m, out c); e.modes[m] = c + 1; } }
-        if (iSync >= 0 && f.Length > iSync) { int si; if (int.TryParse(f[iSync], out si)) { e.syncN++; if (si > 0) e.sync++; } }
-        if (iTear >= 0 && f.Length > iTear) { if (f[iTear] == "1") { e.tear++; e.tearN++; } else if (f[iTear] == "0") e.tearN++; }
-        if (iDrop >= 0 && f.Length > iDrop) { e.dispN++; if (f[iDrop] == "1") e.drop++; }
-        else if (iDisp >= 0 && f.Length > iDisp) { e.dispN++; if (f[iDisp].Length == 0 || string.Equals(f[iDisp], "NA", StringComparison.OrdinalIgnoreCase)) e.drop++; }
-        if (iLat >= 0 && f.Length > iLat && e.lat.Count < 50000) { if (Num(f, iLat, out g) && g > 0 && g < 1000) e.lat.Add(g); }
-        if (Num(f, iAe, out g)) { e.ae += Math.Abs(g); e.aen++; }
+        Acc(e.a, f, c); if (inW) Acc(e.w, f, c);
       }
     }
     return by;
   }
-  public static PcbPmStats Stats(double[] all) {
+  static PcbPmStats Core(List<double> F, List<double> T, List<bool> R, int nb) {
     PcbPmStats s = new PcbPmStats();
-    List<double> lst = new List<double>(all.Length);
-    foreach (double x in all) { if (x <= 5000) lst.Add(x); if (x >= 1000) { s.frz++; if (x > s.frzMax) s.frzMax = x; if (x > 5000) s.gapMs += x; } }
+    List<double> lst = new List<double>(F.Count);
+    foreach (double x in F) { if (x <= 5000) lst.Add(x); if (x >= 1000) { s.frz++; if (x > s.frzMax) s.frzMax = x; if (x > 5000) s.gapMs += x; } }
     double[] arr = lst.ToArray(); int n = arr.Length; s.n = n; if (n == 0) return s;
     double tot = 0; foreach (double x in arr) tot += x; s.tot = tot;
     double[] srt = (double[])arr.Clone(); Array.Sort(srt);
@@ -476,143 +318,623 @@ public static class PcbPm {
       if (x > Math.Max(2.5 * ma, 25)) { s.stut++; s.stutMs += x; } else if (x > 1000.0 / 60) s.lowMs += x;
     }
     for (int k = 1; k < n; k++) { double d = Math.Abs(arr[k] - arr[k - 1]); if (d < 2) s.smooth++; else if (d >= 8) s.rough++; }
-    List<int> tl = new List<int>(); List<double> tm = new List<double>();
-    double acc = 0, mxf = 0; int bucket = 0, cnt = 0;
-    foreach (double x in all) { acc += x; while (acc >= 1000.0 * (bucket + 1)) { tl.Add(cnt); tm.Add(mxf); bucket++; cnt = 0; mxf = 0; } cnt++; if (x > mxf) mxf = x; }
-    s.fpsTl = tl.ToArray(); s.ftMaxTl = tm.ToArray();
+    double lo = s.med * 0.97, hi = s.med * 1.03; foreach (double x in arr) if (x >= lo && x <= hi) s.band++;
+    if (T == null) {
+      List<int> tl = new List<int>(); List<double> tm = new List<double>();
+      double acc = 0, mxf = 0; int bucket = 0, cnt = 0;
+      foreach (double x in F) { acc += x; while (acc >= 1000.0 * (bucket + 1)) { tl.Add(cnt); tm.Add(mxf); bucket++; cnt = 0; mxf = 0; } cnt++; if (x > mxf) mxf = x; }
+      s.fpsTl = tl.ToArray(); s.ftMaxTl = tm.ToArray();
+    } else {
+      int[] cn = new int[nb]; double[] mx = new double[nb];
+      for (int k = 0; k < F.Count; k++) { int b = (int)Math.Floor(T[k]); if (b < 0 || b >= nb) continue; if (R[k]) cn[b]++; if (F[k] > mx[b]) mx[b] = F[k]; }
+      s.fpsTl = cn; s.ftMaxTl = mx;
+    }
+    return s;
+  }
+  // all: 프레임 시간(ms), ts: 프레임 시각(초), tsAbs: ts 가 측정 시작 기준인지, seconds: 측정 시간, pre: 측정 시작 전후로 있을 수 있는 시간(이보다 먼 시각이 많으면 시계가 다른 것)
+  public static PcbPmStats Stats(double[] all, double[] ts, bool tsAbs, int seconds, double pre) {
+    int N = all.Length;
+    bool useT = ts != null && ts.Length == N && N > 0 && seconds > 0;
+    if (useT) foreach (double t in ts) if (double.IsNaN(t) || double.IsInfinity(t)) { useT = false; break; }
+    if (useT && tsAbs) { int inb = 0; foreach (double t in ts) if (t >= -pre && t <= seconds + pre) inb++; if (inb < N * 0.9) tsAbs = false; }
+    if (!useT) return Core(new List<double>(all), null, null, 0);
+    double shift = 0; if (!tsAbs) shift = ts[N - 1] - seconds + 1e-6;
+    List<double> F = new List<double>(N), T = new List<double>(N); List<bool> R = new List<bool>(N); int hid = 0;
+    for (int k = 0; k < N; k++) {
+      double tk = ts[k] - shift;
+      if (k > 0) {
+        double gap = (ts[k] - ts[k - 1]) * 1000 - all[k];
+        if (gap >= 1000) { double th = tk - all[k] / 1000; if (th >= 0 && th < seconds) { F.Add(gap); T.Add(th); R.Add(false); hid++; } }
+      }
+      if (tk >= 0 && tk < seconds) { F.Add(all[k]); T.Add(tk); R.Add(true); }
+    }
+    PcbPmStats s = Core(F, T, R, seconds);
+    s.hid = hid; s.abs = tsAbs;
     return s;
   }
 }
+public static class PcbJob {
+  [StructLayout(LayoutKind.Sequential)] struct Basic { public long a, b; public uint flags; public UIntPtr c, d; public uint e; public UIntPtr f; public uint g, h; }
+  [StructLayout(LayoutKind.Sequential)] struct Io { public ulong a, b, c, d, e, f; }
+  [StructLayout(LayoutKind.Sequential)] struct Ext { public Basic basic; public Io io; public UIntPtr a, b, c, d; }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr attr, string name);
+  [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job, int cls, ref Ext info, uint len);
+  [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
+  static IntPtr job = IntPtr.Zero;
+  public static bool Add(IntPtr proc) {
+    try {
+      if (job == IntPtr.Zero) {
+        IntPtr j = CreateJobObject(IntPtr.Zero, null); if (j == IntPtr.Zero) return false;
+        Ext x = new Ext(); x.basic.flags = 0x2000;
+        if (!SetInformationJobObject(j, 9, ref x, (uint)Marshal.SizeOf(typeof(Ext)))) return false;
+        job = j;
+      }
+      return AssignProcessToJobObject(job, proc);
+    } catch { return false; }
+  }
+}
 '@
-$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmPid = $null
-$pmFast = $false
-if ($pmProc -and -not $env:PCB_PM_PS) { try { if (-not ('PcbPm' -as [type])) { Add-Type -TypeDefinition $pmSrc -ErrorAction Stop }; $pmFast = $true } catch { $pmFast = $false } }
+$csOk = $false
+# -IgnoreWarnings: PowerShell 5.1 은 경고도 오류로 봐서, PC 설정(LIB 환경 변수 등) 때문에 나는 경고 하나로 컴파일이 실패할 수 있음
+try { if (-not ('PcbPm' -as [type])) { Add-Type -TypeDefinition $pmSrc -IgnoreWarnings -ErrorAction Stop }; $csOk = $true } catch { $csOk = $false }
+$pmFast = $csOk -and -not $env:PCB_PM_PS
+function Bind($p) { if ($csOk -and $p) { try { [void][PcbJob]::Add($p.Handle) } catch {} } }
+
+# ---------- PresentMon 결과 계산(PowerShell, C# 과 같은 계산) ----------
+function NewAgg { return @{ gb = 0.0; gbn = 0; cb = 0.0; cbn = 0; modes = @{}; sync = 0; syncN = 0; tear = 0; tearN = 0; drop = 0; dispN = 0; lat = (New-Object System.Collections.Generic.List[double]); ae = 0.0; aen = 0 } }
+function PmReadPs($path, $qpc0, $qpcF, $seconds) {
+  $by = @{}; $tsAbs = $false; $sr = $null
+  try {
+    $fs = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+    $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+    $h = $sr.ReadLine()
+    if ($null -eq $h) { return @{ by = $by; tsAbs = $false } }
+    $hdr = $h.TrimStart([char]0xFEFF).Split(',')
+    $ix = @{}; for ($k = 0; $k -lt $hdr.Length; $k++) { $ix[$hdr[$k].Trim().ToLowerInvariant()] = $k }
+    # 버전마다 열 이름이 다름: main/2.4+ MsBetweenPresents·MsGPUBusy, 2.1~2.3 FrameTime·GPUBusy, 2.0 CPUBusy+CPUWait, 1.x msBetweenPresents·msGPUActive
+    function C1 { foreach ($cn in $args) { if ($ix.ContainsKey($cn)) { return $ix[$cn] } }; return $null }
+    $iApp = C1 'application'; $iPid = C1 'processid'; $iSc = C1 'swapchainaddress'
+    $iFt = C1 'msbetweenpresents' 'frametime' 'msbetweenappstart' 'msbetweendisplaychange'
+    $iCb = C1 'cpubusy'; $iCw = C1 'cpuwait'
+    # 표시 정보: GPU·CPU 작업 시간, 표시 방식, 수직 동기화, 찢김 허용, 화면에 못 나간 프레임(1.x Dropped=1, 2.x 표시 시간 NA), 입력→화면 지연, 애니메이션 오차
+    $iGb = C1 'msgpubusy' 'gpubusy' 'msgpuactive'; $iCpuB = C1 'mscpubusy' 'cpubusy'; $iPm = C1 'presentmode'; $iSync = C1 'syncinterval'; $iTear = C1 'allowstearing'; $iDrop = C1 'dropped'
+    $iDisp = C1 'displayedtime' 'msbetweendisplaychange'; $iLat = C1 'msallinputtophotonlatency' 'allinputtophotonlatency' 'msclicktophotonlatency' 'clicktophotonlatency'; $iAe = C1 'msanimationerror' 'animationerror'
+    # 시각 열: --qpc_time 이면 QPC(측정 시작과 같은 시계), 아니면 PresentMon 시작부터 초
+    $iQ = C1 'timeinqpc' 'cpustartqpc'; $iS = C1 'timeinseconds' 'cpustarttimeinseconds' 'cpustarttime'; $iMs = C1 'timeinms' 'cpustarttimeinms'
+    $tsAbs = ($null -ne $iQ -and $qpcF -gt 0)
+    if ($null -eq $iApp) { return @{ by = $by; tsAbs = $tsAbs } }
+    $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float; $ist = [Globalization.NumberStyles]::Integer
+    $lnN = 0
+    while ($null -ne ($ln = $sr.ReadLine())) {
+      if ($gui -and ((++$lnN) % 4000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
+      $f = $ln.Split(',')
+      $ft = 0.0
+      if ($null -ne $iFt) { if ($f.Length -le $iFt -or -not [double]::TryParse($f[$iFt], $flt, $inv, [ref]$ft)) { continue } }
+      elseif ($null -ne $iCb -and $null -ne $iCw -and $f.Length -gt [math]::Max($iCb, $iCw)) { $a1 = 0.0; $b1 = 0.0; if (-not ([double]::TryParse($f[$iCb], $flt, $inv, [ref]$a1) -and [double]::TryParse($f[$iCw], $flt, $inv, [ref]$b1))) { continue }; $ft = $a1 + $b1 }
+      else { continue }
+      if ($ft -le 0) { continue }
+      # 한 프로세스가 창(스왑체인)을 여러 개 쓰면 프레임이 섞여 FPS가 부풀려짐 → 스왑체인별로 나눔
+      $key = $(if ($f.Length -gt $iApp) { $f[$iApp] } else { '' }) + '|' + $(if ($null -ne $iPid -and $f.Length -gt $iPid) { $f[$iPid] } else { '' })
+      if ($null -ne $iSc -and $f.Length -gt $iSc) { $key += '|' + $f[$iSc] }
+      $e = $by[$key]
+      if ($null -eq $e) { $e = @{ ft = (New-Object System.Collections.Generic.List[double]); ts = (New-Object System.Collections.Generic.List[double]); gapN = 0; nw = 0; a = (NewAgg); w = (NewAgg) }; $by[$key] = $e }
+      $t = [double]::NaN
+      if ($null -ne $iQ) { $q = [long]0; if ($f.Length -gt $iQ -and [long]::TryParse($f[$iQ], $ist, $inv, [ref]$q)) { $t = ($q - $qpc0) / $qpcF } }
+      elseif ($null -ne $iS) { $g = 0.0; if ($f.Length -gt $iS -and [double]::TryParse($f[$iS], $flt, $inv, [ref]$g)) { $t = $g } }
+      elseif ($null -ne $iMs) { $g = 0.0; if ($f.Length -gt $iMs -and [double]::TryParse($f[$iMs], $flt, $inv, [ref]$g)) { $t = $g * 0.001 } }
+      $e.ft.Add($ft); $e.ts.Add($t)
+      # 측정 시간 안의 프레임인지(측정 시작 전 대기 시간의 프레임은 표시 방식·지연 같은 값에 섞지 않음)
+      $inW = ($tsAbs -and $t -ge 0 -and $t -lt $seconds)
+      if ($inW) { $e.nw++ }
+      # 5초 넘는 프레임 = 게임이 멈췄거나 내려가 있던 시간: 그래프 시간축에는 넣고 FPS·끊김 계산에서는 뺌
+      if ($ft -gt 5000) { $e.gapN++; continue }
+      $tg = $(if ($inW) { @($e.a, $e.w) } else { @($e.a) })
+      foreach ($x in $tg) {
+        if ($null -ne $iGb -and $f.Length -gt $iGb) { $g = 0.0; if ([double]::TryParse($f[$iGb], $flt, $inv, [ref]$g)) { $x.gb += $g; $x.gbn++ } }
+        if ($null -ne $iCpuB -and $f.Length -gt $iCpuB) { $g = 0.0; if ([double]::TryParse($f[$iCpuB], $flt, $inv, [ref]$g)) { $x.cb += $g; $x.cbn++ } }
+        if ($null -ne $iPm -and $f.Length -gt $iPm) { $m = $f[$iPm]; if ($m -and $m -ne 'NA') { if ($x.modes.ContainsKey($m)) { $x.modes[$m]++ } else { $x.modes[$m] = 1 } } }
+        if ($null -ne $iSync -and $f.Length -gt $iSync) { $si = 0; if ([int]::TryParse($f[$iSync], [ref]$si)) { $x.syncN++; if ($si -gt 0) { $x.sync++ } } }
+        if ($null -ne $iTear -and $f.Length -gt $iTear) { if ($f[$iTear] -eq '1') { $x.tear++; $x.tearN++ } elseif ($f[$iTear] -eq '0') { $x.tearN++ } }
+        if ($null -ne $iDrop -and $f.Length -gt $iDrop) { $x.dispN++; if ($f[$iDrop] -eq '1') { $x.drop++ } }
+        elseif ($null -ne $iDisp -and $f.Length -gt $iDisp) { $x.dispN++; if ($f[$iDisp] -eq 'NA' -or $f[$iDisp] -eq '') { $x.drop++ } }
+        if ($null -ne $iLat -and $f.Length -gt $iLat -and $x.lat.Count -lt 50000) { $g = 0.0; if ([double]::TryParse($f[$iLat], $flt, $inv, [ref]$g) -and $g -gt 0 -and $g -lt 1000) { $x.lat.Add($g) } }
+        if ($null -ne $iAe -and $f.Length -gt $iAe) { $g = 0.0; if ([double]::TryParse($f[$iAe], $flt, $inv, [ref]$g)) { $x.ae += [math]::Abs($g); $x.aen++ } }
+      }
+    }
+  } finally { if ($sr) { $sr.Close() } }
+  return @{ by = $by; tsAbs = $tsAbs }
+}
+function PmCorePs($F, $T, $R, $nb) {
+  $lst = New-Object System.Collections.Generic.List[double]
+  $frz = 0; $frzMax = 0.0; $gapMs = 0.0
+  # 화면 멈춤: 1초 넘는 프레임(5초 넘는 공백 포함) 횟수·가장 긴 시간
+  foreach ($x in $F) { if ($x -le 5000) { $lst.Add($x) }; if ($x -ge 1000) { $frz++; if ($x -gt $frzMax) { $frzMax = $x }; if ($x -gt 5000) { $gapMs += $x } } }
+  $arr = $lst.ToArray(); $n = $arr.Length
+  $s = @{ n = $n; tot = 0.0; med = 0.0; p99 = 0.0; max = 0.0; s1 = 0.0; w1 = 0; s01 = 0.0; w01 = 0; stut = 0; stutMs = 0.0; lowMs = 0.0; smooth = 0; rough = 0; frz = $frz; frzMax = $frzMax; gapMs = $gapMs; band = 0; hid = 0; abs = $false; fpsTl = (New-Object 'int[]' 0); ftMaxTl = (New-Object 'double[]' 0) }
+  if ($n -eq 0) { return $s }
+  $tot = 0.0; foreach ($x in $arr) { $tot += $x }
+  $srt = [double[]]$arr.Clone(); [Array]::Sort($srt)
+  $med = $srt[[math]::Min($n - 1, [int][math]::Floor(0.5 * ($n - 1)))]; $p99 = $srt[[math]::Min($n - 1, [int][math]::Floor(0.99 * ($n - 1)))]
+  $w1 = [math]::Max(1, [int][math]::Floor($n * 0.01)); $w01 = [math]::Max(1, [int][math]::Floor($n * 0.001))
+  $s1 = 0.0; for ($k = $n - $w1; $k -lt $n; $k++) { $s1 += $srt[$k] }
+  $s01 = 0.0; for ($k = $n - $w01; $k -lt $n; $k++) { $s01 += $srt[$k] }
+  # 끊김: 바로 앞 프레임들의 이동 평균보다 2.5배 넘게 긴 프레임(장면이 무거워져 FPS가 천천히 내려가는 건 끊김이 아님). 최소 25ms
+  # 이동 평균 창 = √(평균 프레임 시간)×10 프레임, 앞 프레임의 3배가 넘는 튀는 값은 앞 값으로 대신 넣어 평균이 끌려가지 않게 (CapFrameX 와 같은 정의)
+  $win = [math]::Max(1, [int][math]::Round([math]::Sqrt($tot / $n) * 10))
+  $stut = 0; $stutMs = 0.0; $lowMs = 0.0; $ws = 0.0; $contrib = New-Object 'double[]' $n
+  for ($k = 0; $k -lt $n; $k++) {
+    if ($gui -and ($k % 20000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
+    $x = $arr[$k]; $cv = $x; if ($k -gt 0 -and $x -gt $arr[$k - 1] * 3) { $cv = $arr[$k - 1] }
+    $contrib[$k] = $cv; $ws += $cv; if ($k -ge $win) { $ws -= $contrib[$k - $win] }
+    $ma = $ws / [math]::Min($k + 1, $win)
+    if ($x -gt [math]::Max(2.5 * $ma, 25)) { $stut++; $stutMs += $x } elseif ($x -gt 1000.0 / 60) { $lowMs += $x }
+  }
+  # 프레임 고르기: 연속 프레임 시간 차이 2ms 미만(부드러움)·8ms 이상(덜컥거림) 비율
+  $dSmooth = 0; $dRough = 0
+  for ($k = 1; $k -lt $n; $k++) { $d = [math]::Abs($arr[$k] - $arr[$k - 1]); if ($d -lt 2) { $dSmooth++ } elseif ($d -ge 8) { $dRough++ } }
+  # 프레임 시간이 중간값 ±3% 안에 드는 수(거의 다 들면 FPS 제한에 걸려 있다는 뜻)
+  $band = 0; $lo = $med * 0.97; $hi = $med * 1.03; foreach ($x in $arr) { if ($x -ge $lo -and $x -le $hi) { $band++ } }
+  $s.tot = $tot; $s.med = $med; $s.p99 = $p99; $s.max = $srt[$n - 1]; $s.s1 = $s1; $s.w1 = $w1; $s.s01 = $s01; $s.w01 = $w01; $s.stut = $stut; $s.stutMs = $stutMs; $s.lowMs = $lowMs; $s.smooth = $dSmooth; $s.rough = $dRough; $s.band = $band
+  if ($null -eq $T) {
+    # 시각 열이 없으면 프레임 시간을 차례로 더해 1초 단위로 나눔(옛 방식)
+    $tlF = New-Object System.Collections.Generic.List[int]; $tlM = New-Object System.Collections.Generic.List[double]
+    $acc = 0.0; $bucket = 0; $cnt = 0; $mxf = 0.0
+    foreach ($x in $F) {
+      $acc += $x
+      while ($acc -ge 1000.0 * ($bucket + 1)) { $tlF.Add($cnt); $tlM.Add($mxf); $bucket++; $cnt = 0; $mxf = 0.0 }
+      $cnt++; if ($x -gt $mxf) { $mxf = $x }
+    }
+    $s.fpsTl = $tlF.ToArray(); $s.ftMaxTl = $tlM.ToArray()
+  } else {
+    # 1초 단위 타임라인: 프레임 시각으로 나눔(멈춘 초는 0fps, 숨은 멈춤은 가장 긴 프레임 시간에만)
+    $cn = New-Object 'int[]' $nb; $mx = New-Object 'double[]' $nb
+    for ($k = 0; $k -lt $F.Count; $k++) { $b = [int][math]::Floor($T[$k]); if ($b -lt 0 -or $b -ge $nb) { continue }; if ($R[$k]) { $cn[$b]++ }; if ($F[$k] -gt $mx[$b]) { $mx[$b] = $F[$k] } }
+    $s.fpsTl = $cn; $s.ftMaxTl = $mx
+  }
+  return $s
+}
+function PmStatsPs($all, $ts, $tsAbs, $seconds, $pre) {
+  $N = $all.Length
+  $useT = ($null -ne $ts -and $ts.Length -eq $N -and $N -gt 0 -and $seconds -gt 0)
+  if ($useT) { foreach ($t in $ts) { if ([double]::IsNaN($t) -or [double]::IsInfinity($t)) { $useT = $false; break } } }
+  # 측정 시작과 비교할 수 없는 시계(프레임 시각이 측정 앞뒤 범위를 크게 벗어남)면 마지막 프레임을 기준으로 측정 시간만큼
+  if ($useT -and $tsAbs) { $inb = 0; foreach ($t in $ts) { if ($t -ge -$pre -and $t -le $seconds + $pre) { $inb++ } }; if ($inb -lt $N * 0.9) { $tsAbs = $false } }
+  if (-not $useT) { return (PmCorePs $all $null $null 0) }
+  $shift = 0.0; if (-not $tsAbs) { $shift = $ts[$N - 1] - $seconds + 1e-6 }
+  $F = New-Object System.Collections.Generic.List[double]; $T = New-Object System.Collections.Generic.List[double]; $R = New-Object System.Collections.Generic.List[bool]; $hid = 0
+  for ($k = 0; $k -lt $N; $k++) {
+    if ($gui -and ($k % 20000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
+    $tk = $ts[$k] - $shift
+    if ($k -gt 0) {
+      # 숨은 멈춤: PresentMon 은 4초 넘게 화면을 안 그린 창을 목록에서 지웠다가 다시 잡아서, 긴 프레임 줄 없이 시각만 건너뜀 → 그 시간을 멈춘 프레임으로 넣음
+      $gap = ($ts[$k] - $ts[$k - 1]) * 1000 - $all[$k]
+      if ($gap -ge 1000) { $th = $tk - $all[$k] / 1000; if ($th -ge 0 -and $th -lt $seconds) { $F.Add($gap); $T.Add($th); $R.Add($false); $hid++ } }
+    }
+    if ($tk -ge 0 -and $tk -lt $seconds) { $F.Add($all[$k]); $T.Add($tk); $R.Add($true) }
+  }
+  $s = PmCorePs $F $T $R $seconds
+  $s.hid = $hid; $s.abs = $tsAbs
+  return $s
+}
+
+# ---------- PresentMon 준비 ----------
+$pm = $null; $pmNote = $null; $pmHelp = ''; $pmStdout = $false; $pmQpc = $false
+if (-not $isAdmin) { $pmNote = '관리자 권한이 아님(bat 을 실행할 때 나오는 권한 요청에서 [예])' }
+# 내려받은 PresentMon 을 두는 곳: 관리자만 쓸 수 있는 폴더. 누구나 쓸 수 있는 TEMP 에 두면 다른 프로그램이 바꿔 넣은 파일을 관리자 권한으로 실행하게 될 수 있음
+$admSid = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+function OwnerOk($path) { try { return ($admSid -contains (Get-Acl -LiteralPath $path -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value) } catch { return $false } }
+function PmDir {
+  if (-not $env:ProgramData) { return $null }
+  $d = Join-Path $env:ProgramData 'pcbang-presentmon'
+  try {
+    if (Test-Path -LiteralPath $d) { if (OwnerOk $d) { return $d }; Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop }
+    New-Item -ItemType Directory -Path $d -Force -ErrorAction Stop | Out-Null
+    $null = & icacls.exe $d '/setowner' '*S-1-5-32-544' 2>&1
+    $null = & icacls.exe $d '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' 2>&1
+    if (OwnerOk $d) { return $d }
+  } catch {}
+  return $null
+}
+function PmPick($dir, $needOwner) {
+  if (-not $dir) { return $null }
+  $ver = { if ($_.Name -match '(\d+(\.\d+)+)') { try { [version]$matches[1] } catch { [version]'0.0' } } else { [version]'0.0' } }
+  foreach ($c in @(Get-ChildItem -LiteralPath $dir -Filter 'PresentMon*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'arm' } | Sort-Object $ver -Descending)) {
+    if (-not $needOwner -or (OwnerOk $c.FullName)) { return $c.FullName }
+  }
+  return $null
+}
+# 이 폴더(bat 옆)에 둔 것 먼저, 없으면 관리자 전용 폴더에 받아 둔 것
+function FindPM { $c = PmPick $base $false; if ($c) { return $c }; if ($env:ProgramData) { $d = Join-Path $env:ProgramData 'pcbang-presentmon'; if ((Test-Path -LiteralPath $d) -and (OwnerOk $d)) { return (PmPick $d $true) } }; return $null }
+# 인터넷에서 받기: 별도 실행 공간에서 받고 그동안 창 메시지를 처리(창이 '응답 없음'이 되지 않게), [취소]도 받음
+function NetGet($url, $file, $timeoutS) {
+  $ps = [powershell]::Create()
+  [void]$ps.AddScript('param($u, $o, $t) $ProgressPreference = ''SilentlyContinue''; try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}; if ($o) { Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -TimeoutSec $t -UserAgent ''pcbang-check'' -ErrorAction Stop; $true } else { Invoke-RestMethod -Uri $u -TimeoutSec $t -UserAgent ''pcbang-check'' -ErrorAction Stop }').AddArgument($url).AddArgument($file).AddArgument($timeoutS)
+  $h = $ps.BeginInvoke(); $done = $false
+  try {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $h.IsCompleted) { if ($script:abort -or $sw.Elapsed.TotalSeconds -gt $timeoutS + 5) { throw 'net: stopped' }; Pump 100 }
+    $done = $true
+    $r = $ps.EndInvoke($h)
+    if ($ps.HadErrors -or -not $r -or -not $r.Count) { throw 'net: failed' }
+    return $r[0]
+  } finally { if ($done) { $ps.Dispose() } else { try { [void]$ps.BeginStop($null, $null) } catch {} } }
+}
+if ($isAdmin) {
+  $pm = FindPM
+  if (-not $pm) {
+    Say 'FPS 측정 도구(PresentMon, 인텔 공개 프로그램)를 내려받는 중...' Yellow
+    if ($gui) { SetProgress 'FPS 측정 도구 내려받는 중...' 0 'PresentMon(인텔 공개 프로그램)을 GitHub에서 받고 있어요. 처음 한 번만 받아요.' }
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+    $url = $null; $name = $null; $size = 0
+    try {
+      $rel = NetGet 'https://api.github.com/repos/GameTechDev/PresentMon/releases/latest' $null 15
+      $asset = @($rel.assets | Where-Object { $_.name -match '^PresentMon-[\d\.]+-x64\.exe$' })[0]
+      if ($asset) { $url = $asset.browser_download_url; $name = $asset.name; $size = [long]$asset.size }
+    } catch {}
+    Bail
+    # GitHub API는 매장 IP 하나당 시간당 60회 제한 → 실패하면 고정 버전 주소
+    if (-not $url) { $name = 'PresentMon-2.6.1-x64.exe'; $url = 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/' + $name }
+    # 이 폴더(공유 폴더면 모든 좌석이 같이 씀)에 먼저, 안 되면(읽기 전용 등) 관리자 전용 폴더에
+    foreach ($k in 0, 1) {
+      $dir = $(if ($k -eq 0) { $base } else { PmDir })
+      if (-not $dir) { continue }
+      $dest = Join-Path $dir $name; $tmp = ('{0}.{1}.tmp' -f $dest, $PID)
+      try {
+        [void](NetGet $url $tmp 90)
+        $len = (Get-Item -LiteralPath $tmp -ErrorAction Stop).Length
+        if ($size -and $len -ne $size) { throw 'size' }
+        if ($len -lt 100000) { throw 'small' }
+        Move-Item -LiteralPath $tmp -Destination $dest -Force -ErrorAction Stop; $pm = $dest; break
+      } catch { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+      Bail
+    }
+    if (-not $pm) {
+      Say '  내려받지 못했어요. https://github.com/GameTechDev/PresentMon/releases 에서' Red
+      Say '  PresentMon-버전-x64.exe 를 받아 이 폴더에 넣으면 FPS도 잴 수 있어요. (이번에는 FPS 없이 진행)' Red
+      $pmNote = 'FPS 측정 도구(PresentMon)를 내려받지 못함 - 인터넷 연결을 확인하거나 이 폴더에 PresentMon-버전-x64.exe 를 넣으세요'
+    }
+  }
+}
+if ($pm) {
+  # 인터넷에서 받은 표시(Zone.Identifier) 지우기
+  try { Unblock-File -LiteralPath $pm -ErrorAction Stop } catch {}
+  # 이 PresentMon 이 아는 옵션 확인(-h 도움말, 버전마다 다름): 새 버전(2.x)은 결과를 표준 출력으로 내보내 측정 중에도 읽을 수 있음
+  $hp = RunQuiet $pm '-h' 8000
+  $pmHelp = [string]$hp.out + [string]$hp.err
+  $pmStdout = ($pmHelp -match 'output_stdout' -and $pmHelp -match 'qpc_time')
+  $pmQpc = ($pmHelp -match 'qpc_time')
+}
+# 이 프로그램 전용 PresentMon 세션 멈추기(PresentMon 이 스스로 정리하고 끝남. 강제로 끈 뒤 남은 세션 정리에도 씀)
+function PmStopSession { if ($pm -and $pmHelp -match 'terminate_existing_session') { [void](RunQuiet $pm '-terminate_existing_session -session_name pcbang_game' 8000) } }
+
+# ---------- nvidia-smi ----------
+$smi = $null
+foreach ($cand in @((Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source, "$env:SystemRoot\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe")) {
+  if ($cand -and (Test-Path $cand)) { $smi = $cand; break }
+}
+$nvInfo = $null; $rsnField = $null
+if ($smi) {
+  if ($gui) { SetProgress '준비 중...' 0 '그래픽카드 정보를 읽고 있어요.' }
+  # 그래픽카드 고정 정보(이름·드라이버·VRAM 총량·전력 한도·PCIe 최대)
+  try {
+    $r = RunQuiet $smi '-i 0 --query-gpu=name,driver_version,memory.total,power.limit,pcie.link.gen.max,pcie.link.width.max --format=csv,noheader,nounits' 8000
+    $si = @(([string]$r.out) -split "`r?`n" | Where-Object { $_.Trim() })
+    if ($r.code -eq 0 -and $si.Count) { $sf = @(([string]$si[0]).Split(',') | ForEach-Object { $_.Trim() }); if ($sf.Count -ge 6) { $nvInfo = @{ name = $sf[0]; driver = $sf[1]; vramTotal = $sf[2]; powerLimit = $sf[3]; pcieGenMax = $sf[4]; pcieWidthMax = $sf[5] } } }
+  } catch {}
+  # 클럭 제한 이유: 새 드라이버는 clocks_event_reasons, 옛 드라이버는 clocks_throttle_reasons (없는 이름을 넣으면 전체 기록이 실패하므로 먼저 확인)
+  foreach ($cand in @('clocks_event_reasons.active', 'clocks_throttle_reasons.active')) {
+    try { $r = RunQuiet $smi ('-i 0 --query-gpu=' + $cand + ' --format=csv,noheader') 8000; if ($r.code -eq 0 -and ([string]$r.out) -match '0x[0-9a-fA-F]+') { $rsnField = $cand; break } } catch {}
+  }
+}
+
+# ---------- 게이트웨이 ----------
+$gateway = $null
+try {
+  $rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction Stop | Sort-Object { $_.RouteMetric + [int](Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric } | Select-Object -First 1
+  if ($rt -and $rt.NextHop -match '^\d+\.\d+\.\d+\.\d+$' -and $rt.NextHop -ne '0.0.0.0') { $gateway = $rt.NextHop }
+} catch {}
+if (-not $gateway) {
+  $cfg = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' | Where-Object { $_.DefaultIPGateway } | Select-Object -First 1
+  if ($cfg) { $gateway = @($cfg.DefaultIPGateway | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' })[0] }
+}
+$extHost = '168.126.63.1'
+Bail
+
+# ---------- 측정 준비 ----------
+$pmCsv = Join-Path $env:TEMP ("pcbang_pm_{0}.csv" -f $PID)
+$pmErr = Join-Path $env:TEMP ("pcbang_pm_{0}.err" -f $PID)
+$pmOut = Join-Path $env:TEMP ("pcbang_pm_{0}.out" -f $PID)
+$nvCsv = Join-Path $env:TEMP ("pcbang_nv_{0}.csv" -f $PID)
+$nvOut = Join-Path $env:TEMP ("pcbang_nv_{0}.out" -f $PID)
+$nvErr = Join-Path $env:TEMP ("pcbang_nv_{0}.err" -f $PID)
+$tmpFiles = @($pmCsv, $pmErr, $pmOut, $nvCsv, $nvOut, $nvErr)
+Remove-Item -LiteralPath $tmpFiles -Force -ErrorAction SilentlyContinue
+$pmProc = $null; $nvProc = $null
+# 측정 시작 순간의 QPC(PresentMon 프레임 시각과 같은 시계): 이 순간부터 $Seconds 초 안의 프레임만 계산
+$qpc0 = [System.Diagnostics.Stopwatch]::GetTimestamp(); $qpcF = [double][System.Diagnostics.Stopwatch]::Frequency
+$pmPre = $Delay + 120
+function StartPM {
+  # PresentMon 1.x~2.x 모두 -옵션 형식을 받음. 다른 프로그램 세션을 건드리지 않게 전용 세션 이름 사용.
+  # 2.x: 결과를 표준 출력(이 프로그램이 정한 파일)으로 받아 측정 중에도 읽음(-output_file 은 PresentMon 이 파일을 잠가 측정이 끝나야 읽힘).
+  #      대기 시간부터 켜 둬서 게임이 잡혔는지 미리 보여 주고, 측정 시간의 프레임은 시각(QPC)으로 골라냄. 끝은 이 프로그램이 세션을 멈춰서 냄
+  # 1.x: 측정 시작에 켜고 -timed 로 끝남
+  # 이 콘솔에서 창 없이 실행(-NoNewWindow): 탐색기 방식(ShellExecute)처럼 '인터넷에서 받은 파일' 보안 경고 창이 게임 중에 뜨지 않음
+  if ($pmStdout) { $a = @('-output_stdout', '-qpc_time', '-timed', ($Delay + $Seconds + 30)); $so = $pmCsv }
+  else { $a = @('-output_file', ('"{0}"' -f $pmCsv)); if ($pmQpc) { $a += '-qpc_time' }; $a += @('-timed', ($Seconds + 1)); $so = $pmOut }
+  $a += @('-terminate_after_timed', '-session_name', 'pcbang_game', '-stop_existing_session')
+  try { $script:pmProc = Start-Process -FilePath $pm -ArgumentList $a -NoNewWindow -RedirectStandardOutput $so -RedirectStandardError $pmErr -PassThru -ErrorAction Stop } catch { $script:pmProc = $null; $script:pmNote = 'PresentMon 을 실행하지 못함(백신·보안 프로그램이 막았는지 확인)' }
+  # 끝난 뒤 종료 코드를 읽으려면 핸들을 미리 잡아 둬야 함(PowerShell 5.1)
+  if ($script:pmProc) { try { $null = $script:pmProc.Handle } catch {}; Bind $script:pmProc }
+}
+# 실시간 FPS: PresentMon 이 쓰고 있는 결과에서 새로 쓰인 줄만 읽어 지난 1초 남짓의 FPS 계산(파일은 공유 모드로 열어 PresentMon 을 방해하지 않음)
+$script:lvPos = 0; $script:lvBuf = ''; $script:lvIx = $null; $script:lvDec = $null; $script:lvT = $null
+function LiveFps {
+  if (-not $pmProc -or -not $pmStdout) { return $null }
+  $fs = $null; $rd = 0; $buf = $null
+  try {
+    $fs = [System.IO.File]::Open($pmCsv, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    if ($fs.Length -le $script:lvPos) { return $null }
+    [void]$fs.Seek($script:lvPos, [System.IO.SeekOrigin]::Begin)
+    $len = [int][math]::Min(4194304, $fs.Length - $script:lvPos)
+    $buf = New-Object byte[] $len; $rd = $fs.Read($buf, 0, $len)
+  } catch { return $null } finally { if ($fs) { $fs.Close() } }
+  if ($rd -le 0) { return $null }
+  $st = 0
+  if ($null -eq $script:lvDec) {
+    # 표준 출력을 파일로 받으면 PresentMon 이 UTF-16(맨 앞 FF FE)으로 씀
+    if ($rd -lt 2) { return $null }
+    if ($buf[0] -eq 0xFF -and $buf[1] -eq 0xFE) { $script:lvDec = [System.Text.Encoding]::Unicode.GetDecoder(); $st = 2 } else { $script:lvDec = [System.Text.Encoding]::UTF8.GetDecoder() }
+  }
+  $script:lvPos += $rd
+  $ch = New-Object char[] ($script:lvDec.GetCharCount($buf, $st, $rd - $st)); [void]$script:lvDec.GetChars($buf, $st, $rd - $st, $ch, 0)
+  $lines = ($script:lvBuf + (New-Object string (,$ch))).Split([char]10)
+  $script:lvBuf = $lines[$lines.Length - 1]
+  $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
+  $cnt = @{}; $sum = @{}
+  for ($k = 0; $k -lt $lines.Length - 1; $k++) {
+    $ln = $lines[$k].TrimEnd([char]13)
+    if (-not $script:lvIx) {
+      $h = $ln.TrimStart([char]0xFEFF).Split(','); $ix = @{}; for ($j = 0; $j -lt $h.Length; $j++) { $ix[$h[$j].Trim().ToLowerInvariant()] = $j }
+      $iF = $null; foreach ($cn in @('msbetweenpresents', 'frametime', 'msbetweenappstart')) { if ($ix.ContainsKey($cn)) { $iF = $ix[$cn]; break } }
+      if ($null -eq $iF -or -not $ix.ContainsKey('application')) { return $null }
+      $iT = $null; if ($ix.ContainsKey('timeinqpc')) { $iT = $ix['timeinqpc'] }
+      $script:lvIx = @{ app = $ix['application']; pid = $ix['processid']; ft = $iF; t = $iT }; continue
+    }
+    $f = $ln.Split(','); $L = $script:lvIx
+    # 기록된 마지막 프레임 시각(측정이 끝난 뒤 마지막 1초까지 다 기록됐는지 보는 데 씀)
+    if ($null -ne $L.t -and $f.Length -gt $L.t) { $q = [long]0; if ([long]::TryParse($f[$L.t], [ref]$q) -and ($null -eq $script:lvT -or $q -gt $script:lvT)) { $script:lvT = $q } }
+    if ($f.Length -le $L.ft) { continue }
+    $v = 0.0; if (-not [double]::TryParse($f[$L.ft], $flt, $inv, [ref]$v) -or $v -le 0 -or $v -gt 5000) { continue }
+    $key = $f[$L.app] + '|' + $f[$L.pid]
+    if ($cnt.ContainsKey($key)) { $cnt[$key]++; $sum[$key] += $v } else { $cnt[$key] = 1; $sum[$key] = $v }
+  }
+  $best = $null
+  foreach ($key in $cnt.Keys) { if ((($key -split '\|')[0] -replace '\.exe$', '') -match $skipRx) { continue }; if (-not $best -or $cnt[$key] -gt $cnt[$best]) { $best = $key } }
+  if (-not $best -or $sum[$best] -le 0) { return $null }
+  return @{ fps = [int][math]::Round($cnt[$best] * 1000.0 / $sum[$best]); app = ($best -split '\|')[0] }
+}
+
+try {
+  if ($pm -and $pmStdout) { StartPM }
+  # 성능 카운터 첫 조회는 몇 초 걸릴 수 있어 대기 시간 동안 따로 미리 해 둠(창이 멈추지 않게)
+  $warm = $null; $warmH = $null
+  try { $warm = [powershell]::Create(); [void]$warm.AddScript('try { $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor; $null = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE ''%engtype_3D%''" } catch {}'); $warmH = $warm.BeginInvoke() } catch { $warm = $null }
+
+  # ---------- 대기 ----------
+  $script:stage = 'count'
+  Say ''
+  Say ("게임을 켜고 실제로 플레이하세요. {0}초 뒤에 측정을 시작해서 {1}초 동안 기록해요." -f $Delay, $Seconds) Green
+  Say '시작·끝날 때 "삑" 소리가 나요. 측정 중에는 게임만 하세요(이 창은 그대로 두세요).'
+  for ($i = $Delay; $i -gt 0; $i--) {
+    $lv = $null; try { $lv = LiveFps } catch {}
+    $ftx = ''; if ($lv) { $ftx = (' · 지금 {0}fps ({1})' -f $lv.fps, $lv.app) }
+    Write-Host -NoNewline ("`r  시작까지 {0,3}초{1}      " -f $i, $ftx)
+    if ($gui) {
+      $lt = '측정이 시작되면 게임만 하세요.'
+      if ($lv) { $lt = ('FPS 측정 준비 끝: 지금 {0}fps ({1})' -f $lv.fps, $lv.app) + "`r`n" + $lt }
+      elseif ($pmProc -and $pmProc.HasExited) { $lt = 'FPS 측정 도구(PresentMon)가 꺼져서 FPS 없이 기록해요.' + "`r`n" + $lt }
+      elseif (-not $pm -or ($pmStdout -and -not $pmProc)) { $lt = 'FPS 측정 안 함' + $(if ($pmNote) { ' - ' + $pmNote } else { '' }) }
+      elseif ($pmProc -and $i -le $Delay - 3) { $lt = '게임 화면을 아직 못 찾았어요 - 게임을 켜고 플레이 화면으로 들어가세요.' + "`r`n" + $lt }
+      SetProgress ('시작까지 {0}초 - 게임을 켜고 플레이하세요' -f $i) (($Delay - $i) * 100 / $Delay) $lt; GuiPump 1000
+    } else { Start-Sleep -Seconds 1 }
+    Bail
+  }
+  if ($warm) { $w = [System.Diagnostics.Stopwatch]::StartNew(); while (-not $warmH.IsCompleted -and $w.Elapsed.TotalSeconds -lt 10) { Pump 100; Bail }; if ($warmH.IsCompleted) { try { $warm.Dispose() } catch {} } }
+
+  # ---------- 측정 ----------
+  $script:stage = 'measure'
+  if ($gui -and $script:pCancel) { try { $script:pCancel.Text = '멈추기' } catch {} }
+  Write-Host ''
+  try { [Console]::Beep(880, 250) } catch {}
+  $stamp = Get-Date
+  if ($pm -and -not $pmStdout) { StartPM }
+  if ($smi) {
+    $q = 'temperature.gpu,utilization.gpu,clocks.sm,power.draw,fan.speed,memory.used,clocks.mem,pstate'
+    if ($rsnField) { $q += ',' + $rsnField }
+    try { $nvProc = Start-Process -FilePath $smi -ArgumentList @('-i', '0', ('--query-gpu=' + $q), '--format=csv,noheader,nounits', '-l', '1', '-f', ('"{0}"' -f $nvCsv)) -NoNewWindow -RedirectStandardOutput $nvOut -RedirectStandardError $nvErr -PassThru -ErrorAction Stop; Bind $nvProc } catch { $nvProc = $null }
+  }
+  $tl = New-Object System.Collections.ArrayList
+  $gpuByPid = @{}
+  $gameSrv = $null
+  $pingGw = New-Object System.Net.NetworkInformation.Ping; $pingEx = New-Object System.Net.NetworkInformation.Ping; $pingGs = New-Object System.Net.NetworkInformation.Ping
+  $qpc0 = [System.Diagnostics.Stopwatch]::GetTimestamp()
+  $swAll = [System.Diagnostics.Stopwatch]::StartNew()
+  $liveMin = $null
+  for ($sec = 0; $sec -lt $Seconds; $sec++) {
+    if ($script:abort) { break }
+    $pgGw = $null; $pgEx = $null; $pgGs = $null
+    try { if ($gateway) { $pgGw = $pingGw.SendPingAsync($gateway, 900) } } catch {}
+    try { $pgEx = $pingEx.SendPingAsync($extHost, 900) } catch {}
+    try { if ($gameSrv) { $pgGs = $pingGs.SendPingAsync($gameSrv, 900) } } catch {}
+    $smp = [ordered]@{ t = [math]::Round($swAll.Elapsed.TotalSeconds, 1); cpu = $null; core = $null; gpu = $null; mem = $null; gw = $null; ext = $null; gs = $null; clk = $null; fg = (FgPid) }
+    try {
+      $cp = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -OperationTimeoutSec 2)
+      $tot = $cp | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
+      if ($tot) { $smp.cpu = [int]$tot.PercentProcessorTime }
+      $cores = @($cp | Where-Object { $_.Name -ne '_Total' } | ForEach-Object { [int]$_.PercentProcessorTime })
+      if ($cores.Count) { $smp.core = ($cores | Measure-Object -Maximum).Maximum }
+    } catch {}
+    try {
+      $eng = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%'" -OperationTimeoutSec 2)
+      $byEng = @{}
+      foreach ($e in $eng) {
+        $u = [double]$e.UtilizationPercentage
+        $ek = ($e.Name -replace '^pid_\d+_', ''); if ($byEng.ContainsKey($ek)) { $byEng[$ek] += $u } else { $byEng[$ek] = $u }
+        if ($u -gt 0 -and $e.Name -match '^pid_(\d+)_') { $k = [int]$matches[1]; if ($gpuByPid.ContainsKey($k)) { $gpuByPid[$k] += $u } else { $gpuByPid[$k] = $u } }
+      }
+      if ($byEng.Count) { $smp.gpu = [int][math]::Min(100, ($byEng.Values | Measure-Object -Maximum).Maximum) }
+    } catch {}
+    # CPU 실제 클럭(MHz) = 기본 클럭 × 성능% (관리자 권한 없이 읽는 성능 카운터)
+    try { $pi = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -OperationTimeoutSec 2; if ($pi -and $pi.ProcessorFrequency) { $smp.clk = [int]([double]$pi.ProcessorFrequency * [double]$pi.PercentProcessorPerformance / 100) } } catch {}
+    try { $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 2; $smp.mem = [int](100 - [double]$os.FreePhysicalMemory / [double]$os.TotalVisibleMemorySize * 100) } catch {}
+    # 게임 서버(TCP) 찾기: 10초마다, 그래픽을 가장 많이 쓰는 프로세스의 연결 중 웹(80/443)이 아닌 공인 IP
+    if (-not $gameSrv -and ($sec % 10) -eq 5 -and $gpuByPid.Count) {
+      try {
+        $gpid = ($gpuByPid.GetEnumerator() | Sort-Object Value -Descending | Where-Object { $pn = (Get-Process -Id $_.Key -ErrorAction SilentlyContinue).ProcessName; $pn -and $pn -notmatch $skipRx } | Select-Object -First 1).Key
+        if ($gpid) {
+          $cn = @(Get-NetTCPConnection -OwningProcess $gpid -State Established -ErrorAction Stop | Where-Object { $_.RemotePort -ne 443 -and $_.RemotePort -ne 80 -and $_.RemoteAddress -match '^\d+\.\d+\.\d+\.\d+$' -and $_.RemoteAddress -notmatch '^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)' })
+          if ($cn.Count) { $gameSrv = $cn[0].RemoteAddress }
+        }
+      } catch {}
+    }
+    foreach ($pair in @(@('gw', $pgGw), @('ext', $pgEx), @('gs', $pgGs))) {
+      $tk = $pair[1]
+      if ($tk) { try { if ($tk.Wait(1000)) { $r = $tk.Result; if ($r.Status -eq 'Success') { $smp[$pair[0]] = [int]$r.RoundtripTime } else { $smp[$pair[0]] = -1 } } else { $smp[$pair[0]] = -1 } } catch { $smp[$pair[0]] = -1 } }
+    }
+    [void]$tl.Add($smp)
+    $left = $Seconds - $sec - 1
+    $pingTxt = '-'; if ($null -ne $smp.gw -and $smp.gw -ge 0) { $pingTxt = ('{0}ms' -f $smp.gw) } elseif ($smp.gw -eq -1) { $pingTxt = '손실' }
+    $lv = $null; try { $lv = LiveFps } catch {}
+    $fpsTxt = '-'; if ($lv) { $fpsTxt = [string]$lv.fps; if ($sec -ge 3 -and ($null -eq $liveMin -or $lv.fps -lt $liveMin)) { $liveMin = $lv.fps } }
+    Write-Host -NoNewline ("`r  남은 {0,3}초 | FPS {5,4} | CPU {1,3}% | 그래픽 {2,3}% | 메모리 {3,3}% | 게이트웨이 {4}      " -f $left, $smp.cpu, $smp.gpu, $smp.mem, $pingTxt, $fpsTxt)
+    if ($gui) {
+      $fl = '실시간 FPS는 이 PresentMon 버전에서 안 나와요(끝나면 계산해요)'
+      if ($lv) { $fl = ('실시간 FPS {0}   (가장 낮았던 {1})   {2}' -f $lv.fps, $liveMin, $lv.app) }
+      elseif (-not $pmProc) { $fl = 'FPS 측정 안 함'; if ($pmNote) { $fl += ' - ' + $pmNote } }
+      elseif ($pmProc.HasExited) { $fl = 'FPS 측정 도구(PresentMon)가 꺼짐 - 사용률·온도·핑만 기록해요' }
+      elseif ($pmStdout) { $fl = '실시간 FPS: 게임 화면을 찾는 중(게임을 맨 앞에 두고 플레이하세요)' }
+      SetProgress ('측정 중 - 남은 {0}초' -f $left) (($sec + 1) * 100 / $Seconds) ("{4}`r`nCPU {0}%   그래픽 {1}%   메모리 {2}%   게이트웨이 핑 {3}" -f $smp.cpu, $smp.gpu, $smp.mem, $pingTxt, $fl)
+    }
+    $rest = ($sec + 1) * 1000 - [int]$swAll.ElapsedMilliseconds
+    if ($rest -gt 0) { if ($gui) { GuiPump $rest } else { Start-Sleep -Milliseconds $rest } }
+    elseif ($rest -lt -1500) {
+      # 측정이 1.5초 넘게 밀리면(성능 카운터 응답 지연 등) 건너뛴 초를 빈 칸으로 채워 그래프 시간축을 FPS 그래프와 맞춤
+      $nsec = [int][math]::Floor($swAll.ElapsedMilliseconds / 1000) - 1
+      for ($m = $sec + 1; $m -le $nsec -and $m -lt $Seconds; $m++) { [void]$tl.Add([ordered]@{ t = $m; cpu = $null; core = $null; gpu = $null; mem = $null; gw = $null; ext = $null; gs = $null; clk = $null; fg = $null }) }
+      $sec = $nsec
+    }
+  }
+  Write-Host ''
+  if ($script:abort) {
+    # 측정 중 [멈추기]: 기록은 버림(측정 도구·임시 파일은 아래 finally 에서 정리)
+    Say '측정을 멈췄어요. 기록은 저장하지 않았어요.' Yellow
+    $script:pfAllowClose = $true; try { if ($script:pf) { $script:pf.Close(); $script:pf.Dispose() } } catch {}
+    exit 0
+  }
+  $script:stage = 'post'
+  if ($gui -and $script:pCancel) { try { $script:pCancel.Enabled = $false; $script:pCancel.Text = '정리 중' } catch {} }
+  try { [Console]::Beep(660, 200); [Console]::Beep(990, 300) } catch {}
+  Say '측정 끝. 결과를 정리하는 중...' Yellow
+  if ($gui) { SetProgress '측정 끝 - 결과를 정리하는 중...' 100 '' }
+  # nvidia-smi 먼저 끔(측정 시간 뒤 기록이 더 쌓이지 않게)
+  if ($nvProc) { try { if (-not $nvProc.HasExited) { $nvProc.Kill() } } catch {}; try { [void]$nvProc.WaitForExit(3000) } catch {} }
+  $pcieNow = $null
+  if ($smi) { try { $r = RunQuiet $smi '-i 0 --query-gpu=pcie.link.gen.current,pcie.link.width.current --format=csv,noheader,nounits' 8000; $pc = @(([string]$r.out) -split "`r?`n" | Where-Object { $_.Trim() }); if ($r.code -eq 0 -and $pc.Count) { $pcf = @(([string]$pc[0]).Split(',') | ForEach-Object { $_.Trim() }); if ($pcf.Count -ge 2) { $pcieNow = @{ gen = $pcf[0]; width = $pcf[1] } } } } catch {} }
+  # PresentMon 마무리
+  if ($pmProc) {
+    if ($pmStdout) {
+      # 측정 마지막 순간의 프레임까지 기록되면(최대 4초) 세션을 멈춤 → PresentMon 이 남은 기록을 쓰고 스스로 끝남
+      $w = [System.Diagnostics.Stopwatch]::StartNew()
+      while (-not $pmProc.HasExited -and $w.Elapsed.TotalSeconds -lt 4) {
+        try { [void](LiveFps) } catch {}
+        if ($null -ne $script:lvT -and ($script:lvT - $qpc0) / $qpcF -ge $Seconds) { break }
+        Pump 100
+      }
+      if (-not $pmProc.HasExited) { PmStopSession }
+    }
+    $w = [System.Diagnostics.Stopwatch]::StartNew(); $lim = $(if ($pmStdout) { 6 } else { 15 })
+    while (-not $pmProc.HasExited -and $w.Elapsed.TotalSeconds -lt $lim) { Pump 100 }
+    if (-not $pmProc.HasExited) { try { $pmProc.Kill() } catch {}; try { [void]$pmProc.WaitForExit(3000) } catch {}; PmStopSession }
+  }
+  try { $pingGw.Dispose(); $pingEx.Dispose(); $pingGs.Dispose() } catch {}
+} finally {
+  # 어떻게 끝나든(취소·오류·Ctrl+C) 측정 도구를 끄고 PresentMon 세션을 정리
+  if ($nvProc) { try { if (-not $nvProc.HasExited) { $nvProc.Kill() } } catch {} }
+  if ($pmProc) { try { if (-not $pmProc.HasExited) { $pmProc.Kill(); [void]$pmProc.WaitForExit(2000); PmStopSession } } catch {} }
+  if ($script:abort) { Remove-Item -LiteralPath $tmpFiles -Force -ErrorAction SilentlyContinue }
+}
+
+# 그래픽을 가장 많이 쓴 프로세스 = 게임
+$gamePid = $null; $gameExe = $null
+try {
+  foreach ($kv in ($gpuByPid.GetEnumerator() | Sort-Object Value -Descending)) {
+    $pn = (Get-Process -Id $kv.Key -ErrorAction SilentlyContinue).ProcessName
+    if ($pn -and $pn -notmatch $skipRx) { $gamePid = [int]$kv.Key; $gameExe = $pn + '.exe'; break }
+  }
+} catch {}
+
+# ---------- PresentMon 결과 해석 ----------
+$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmPid = $null; $pmCalc = $null
 if ($pmProc) {
-  if (-not (Test-Path $pmCsv)) {
+  if ($gui) { SetProgress '측정 끝 - FPS 기록 계산 중...' 100 '' }
+  $len = 0; try { $len = (Get-Item -LiteralPath $pmCsv -ErrorAction Stop).Length } catch {}
+  # PresentMon 이 남긴 오류 메시지 첫 줄(못 잰 이유에 덧붙임)
+  $em = ''; try { $em = [string](@(Get-Content -LiteralPath $pmErr -ErrorAction Stop | Where-Object { $_ -and $_.Trim() })[0]) } catch {}
+  if ($em) { $em = $em.Trim(); if ($em.Length -gt 120) { $em = $em.Substring(0, 120) } }
+  if ($len -le 2) {
     $xc = $null; try { if ($pmProc.HasExited) { $xc = $pmProc.ExitCode } } catch {}
     if ($null -ne $xc -and $xc -ne 0) { $pmNote = ('PresentMon 이 바로 꺼짐(종료 코드 {0}) - 백신·보안 프로그램 차단이나 다른 측정 프로그램과의 충돌 확인' -f $xc) }
-    else { $pmNote = 'PresentMon 결과 파일이 없음(보안 프로그램 차단 또는 실행 실패)' }
+    else { $pmNote = 'PresentMon 결과가 없음(보안 프로그램 차단 또는 실행 실패)' }
+    if ($em) { $pmNote += ' / ' + $em }
   }
   else {
     try {
-      $sr = $null; $byApp = $null
-      if ($pmFast) { try { $byApp = [PcbPm]::Read($pmCsv) } catch { $byApp = $null; $pmFast = $false } }
-      if ($null -eq $byApp) {
-      $sr = New-Object System.IO.StreamReader($pmCsv)
-      $hdr = $sr.ReadLine().Split(',')
-      $ix = @{}; for ($k = 0; $k -lt $hdr.Length; $k++) { $ix[$hdr[$k].Trim().ToLower()] = $k }
-      $iApp = $ix['application']; $iPid = $ix['processid']
-      # 한 프로세스가 창(스왑체인)을 여러 개 쓰면 프레임이 섞여 FPS가 부풀려짐 → 스왑체인별로 나눔(1.x·2.x 모두 SwapChainAddress 열)
-      $iSc = $ix['swapchainaddress']
-      # 버전마다 열 이름이 다름: main/2.4+ MsBetweenPresents·MsGPUBusy, 2.1~2.3 FrameTime·GPUBusy, 2.0 CPUBusy+CPUWait, 1.x msBetweenPresents·msGPUActive
-      $iFt = $null; foreach ($cn in @('msbetweenpresents', 'frametime', 'msbetweenappstart', 'msbetweendisplaychange')) { if ($ix.ContainsKey($cn)) { $iFt = $ix[$cn]; break } }
-      $iCb = $ix['cpubusy']; $iCw = $ix['cpuwait']
-      $iGb = $null; foreach ($cn in @('msgpubusy', 'gpubusy', 'msgpuactive')) { if ($ix.ContainsKey($cn)) { $iGb = $ix[$cn]; break } }
-      # 표시 정보(PresentMon 열 이름은 버전마다 다름): 표시 방식·수직 동기화·찢김 허용·화면에 못 나간 프레임·입력→화면 지연·CPU 작업 시간·애니메이션 오차
-      $iPm = $ix['presentmode']; $iTear = $ix['allowstearing']; $iSync = $ix['syncinterval']; $iDrop = $ix['dropped']
-      $iDisp = $null; foreach ($cn in @('displayedtime', 'msbetweendisplaychange')) { if ($ix.ContainsKey($cn)) { $iDisp = $ix[$cn]; break } }
-      $iLat = $null; foreach ($cn in @('msallinputtophotonlatency', 'allinputtophotonlatency', 'msclicktophotonlatency', 'clicktophotonlatency')) { if ($ix.ContainsKey($cn)) { $iLat = $ix[$cn]; break } }
-      $iCpuB = $null; foreach ($cn in @('mscpubusy', 'cpubusy')) { if ($ix.ContainsKey($cn)) { $iCpuB = $ix[$cn]; break } }
-      $iAe = $null; foreach ($cn in @('msanimationerror', 'animationerror')) { if ($ix.ContainsKey($cn)) { $iAe = $ix[$cn]; break } }
-      $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
-      $byApp = @{}; $lnN = 0
-      while ($null -ne ($ln = $sr.ReadLine())) {
-        if ($gui -and ((++$lnN) % 4000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
-        $f = $ln.Split(',')
-        $ft = 0.0
-        if ($null -ne $iFt) { if ($f.Length -le $iFt -or -not [double]::TryParse($f[$iFt], $flt, $inv, [ref]$ft)) { continue } }
-        elseif ($null -ne $iCb -and $null -ne $iCw -and $f.Length -gt [math]::Max($iCb, $iCw)) { $a1 = 0.0; $b1 = 0.0; if (-not ([double]::TryParse($f[$iCb], $flt, $inv, [ref]$a1) -and [double]::TryParse($f[$iCw], $flt, $inv, [ref]$b1))) { continue }; $ft = $a1 + $b1 }
-        else { continue }
-        if ($ft -le 0) { continue }
-        $key = $f[$iApp] + '|' + $f[$iPid]; if ($null -ne $iSc -and $f.Length -gt $iSc) { $key += '|' + $f[$iSc] }
-        if (-not $byApp.ContainsKey($key)) { $byApp[$key] = @{ ft = (New-Object System.Collections.Generic.List[double]); gapN = 0; gb = 0.0; gbn = 0; cb = 0.0; cbn = 0; modes = @{}; sync = 0; syncN = 0; tear = 0; tearN = 0; drop = 0; dispN = 0; lat = (New-Object System.Collections.Generic.List[double]); ae = 0.0; aen = 0 } }
-        $e = $byApp[$key]
-        $e.ft.Add($ft)
-        # 5초 넘는 프레임 = 게임이 멈췄거나 내려가 있던 시간: 그래프 시간축에는 넣고(뒤쪽이 앞당겨지지 않게) FPS·끊김 계산에서는 뺌
-        if ($ft -gt 5000) { $e.gapN++; continue }
-        if ($null -ne $iGb -and $f.Length -gt $iGb) { $g = 0.0; if ([double]::TryParse($f[$iGb], $flt, $inv, [ref]$g)) { $e.gb += $g; $e.gbn++ } }
-        if ($null -ne $iCpuB -and $f.Length -gt $iCpuB) { $g = 0.0; if ([double]::TryParse($f[$iCpuB], $flt, $inv, [ref]$g)) { $e.cb += $g; $e.cbn++ } }
-        if ($null -ne $iPm -and $f.Length -gt $iPm) { $m = $f[$iPm]; if ($m -and $m -ne 'NA') { if ($e.modes.ContainsKey($m)) { $e.modes[$m]++ } else { $e.modes[$m] = 1 } } }
-        if ($null -ne $iSync -and $f.Length -gt $iSync) { $si = 0; if ([int]::TryParse($f[$iSync], [ref]$si)) { $e.syncN++; if ($si -gt 0) { $e.sync++ } } }
-        if ($null -ne $iTear -and $f.Length -gt $iTear) { if ($f[$iTear] -eq '1') { $e.tear++; $e.tearN++ } elseif ($f[$iTear] -eq '0') { $e.tearN++ } }
-        # 화면에 못 나간 프레임: 1.x 는 Dropped=1, 2.x 이상은 표시 시간이 NA
-        if ($null -ne $iDrop -and $f.Length -gt $iDrop) { $e.dispN++; if ($f[$iDrop] -eq '1') { $e.drop++ } }
-        elseif ($null -ne $iDisp -and $f.Length -gt $iDisp) { $e.dispN++; if ($f[$iDisp] -eq 'NA' -or $f[$iDisp] -eq '') { $e.drop++ } }
-        if ($null -ne $iLat -and $f.Length -gt $iLat -and $e.lat.Count -lt 50000) { $g = 0.0; if ([double]::TryParse($f[$iLat], $flt, $inv, [ref]$g) -and $g -gt 0 -and $g -lt 1000) { $e.lat.Add($g) } }
-        if ($null -ne $iAe -and $f.Length -gt $iAe) { $g = 0.0; if ([double]::TryParse($f[$iAe], $flt, $inv, [ref]$g)) { $e.ae += [math]::Abs($g); $e.aen++ } }
-      }
-      $sr.Close(); $sr = $null
-      }
-      $pick = $null
-      if ($gamePid) { $pick = @($byApp.Keys | Where-Object { $_ -match ('^[^|]*\|' + $gamePid + '(\||$)') } | Sort-Object { $byApp[$_].ft.Count } -Descending)[0] }
-      if (-not $pick) { $pick = @($byApp.Keys | Where-Object { (($_ -split '\|')[0] -replace '\.exe$', '') -notmatch $skipRx } | Sort-Object { $byApp[$_].ft.Count } -Descending)[0] }
+      $byApp = $null; $tsAbs = $false
+      if ($pmFast) { try { $byApp = [PcbPm]::Read($pmCsv, $qpc0, $qpcF, $Seconds); $tsAbs = [PcbPm]::TsAbs; $pmCalc = 'cs' } catch { $byApp = $null; $pmFast = $false } }
+      if ($null -eq $byApp) { $rr = PmReadPs $pmCsv $qpc0 $qpcF $Seconds; $byApp = $rr.by; $tsAbs = $rr.tsAbs; $pmCalc = 'ps' }
+      # 게임 = 측정 중 그래픽을 가장 많이 쓴 프로세스의 창, 못 찾으면 측정 시간 안 프레임이 가장 많은 창
+      $keys = @($byApp.Keys); $pick = $null
+      if ($gamePid) { $pick = @($keys | Where-Object { $_ -match ('^[^|]*\|' + $gamePid + '(\||$)') } | Sort-Object { $byApp[$_].nw }, { $byApp[$_].ft.Count } -Descending)[0] }
+      if (-not $pick) { $pick = @($keys | Where-Object { (($_ -split '\|')[0] -replace '\.exe$', '') -notmatch $skipRx } | Sort-Object { $byApp[$_].nw }, { $byApp[$_].ft.Count } -Descending)[0] }
       if ($pick -and ($byApp[$pick].ft.Count - $byApp[$pick].gapN) -ge 30) {
-        $pmApp = ($pick -split '\|')[0]; try { $pmPid = [int](($pick -split '\|')[1]) } catch {}
-        $all = $byApp[$pick].ft.ToArray()
-        $st = $null
-        if ($pmFast) { try { $st = [PcbPm]::Stats($all) } catch { $st = $null } }
-        if ($null -eq $st) {
-        $arr = $all
-        if ($byApp[$pick].gapN -gt 0) { $lst = New-Object System.Collections.Generic.List[double]; foreach ($x in $all) { if ($x -le 5000) { $lst.Add($x) } }; $arr = $lst.ToArray() }
-        # 화면 멈춤: 1초 넘는 프레임(5초 넘는 공백 포함) 횟수·가장 긴 시간
-        $frz = 0; $frzMax = 0.0; $gapMs = 0.0
-        foreach ($x in $all) { if ($x -ge 1000) { $frz++; if ($x -gt $frzMax) { $frzMax = $x }; if ($x -gt 5000) { $gapMs += $x } } }
-        $tot = 0.0; foreach ($x in $arr) { $tot += $x }
-        $srt = $arr.Clone(); [Array]::Sort($srt)
-        $n = $srt.Length
-        $p = { param($q) $srt[[math]::Min($n - 1, [int][math]::Floor($q * ($n - 1)))] }
-        $w1 = [math]::Max(1, [int][math]::Floor($n * 0.01)); $w01 = [math]::Max(1, [int][math]::Floor($n * 0.001))
-        $s1 = 0.0; for ($k = $n - $w1; $k -lt $n; $k++) { $s1 += $srt[$k] }
-        $s01 = 0.0; for ($k = $n - $w01; $k -lt $n; $k++) { $s01 += $srt[$k] }
-        # 끊김: 바로 앞 프레임들의 이동 평균보다 2.5배 넘게 긴 프레임(장면이 무거워져 FPS가 천천히 내려가는 건 끊김이 아님). 최소 25ms
-        # 이동 평균 창 = √(평균 프레임 시간)×10 프레임, 앞 프레임의 3배가 넘는 튀는 값은 앞 값으로 대신 넣어 평균이 끌려가지 않게 (CapFrameX 와 같은 정의)
-        $win = [math]::Max(1, [int][math]::Round([math]::Sqrt($tot / $n) * 10))
-        $stut = 0; $stutMs = 0.0; $lowMs = 0.0; $ws = 0.0; $contrib = New-Object 'double[]' $n
-        for ($k = 0; $k -lt $n; $k++) {
-          if ($gui -and ($k % 20000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
-          $x = $arr[$k]; $cv = $x; if ($k -gt 0 -and $x -gt $arr[$k - 1] * 3) { $cv = $arr[$k - 1] }
-          $contrib[$k] = $cv; $ws += $cv; if ($k -ge $win) { $ws -= $contrib[$k - $win] }
-          $ma = $ws / [math]::Min($k + 1, $win)
-          if ($x -gt [math]::Max(2.5 * $ma, 25)) { $stut++; $stutMs += $x } elseif ($x -gt 1000.0 / 60) { $lowMs += $x }
-        }
-        # 프레임 고르기: 연속 프레임 시간 차이 2ms 미만(부드러움)·8ms 이상(덜컥거림) 비율
-        $dSmooth = 0; $dRough = 0
-        for ($k = 1; $k -lt $n; $k++) { $d = [math]::Abs($arr[$k] - $arr[$k - 1]); if ($d -lt 2) { $dSmooth++ } elseif ($d -ge 8) { $dRough++ } }
-        # 1초 단위 타임라인(공백 포함: 멈춘 초는 0fps)
-        $tlF = New-Object System.Collections.Generic.List[int]; $tlM = New-Object System.Collections.Generic.List[double]
-        $acc = 0.0; $bucket = 0; $cnt = 0; $mxf = 0.0
-        foreach ($x in $all) {
-          $acc += $x
-          while ($acc -ge 1000.0 * ($bucket + 1)) { $tlF.Add($cnt); $tlM.Add($mxf); $bucket++; $cnt = 0; $mxf = 0.0 }
-          $cnt++; if ($x -gt $mxf) { $mxf = $x }
-        }
-        $st = @{ n = $n; tot = $tot; med = (& $p 0.5); p99 = (& $p 0.99); max = $srt[$n - 1]; s1 = $s1; w1 = $w1; s01 = $s01; w01 = $w01; stut = $stut; stutMs = $stutMs; lowMs = $lowMs; smooth = $dSmooth; rough = $dRough; frz = $frz; frzMax = $frzMax; gapMs = $gapMs; fpsTl = $tlF.ToArray(); ftMaxTl = $tlM.ToArray() }
-        }
-        $n = $st.n; $tot = $st.tot
-        $fps = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($st.s1 / $st.w1)); low01 = R1 (1000.0 / ($st.s01 / $st.w01)); p50ms = R1 $st.med; p99ms = R1 $st.p99; maxms = R1 $st.max; stutters = $st.stut; stutterPerMin = R1 ($st.stut / ($tot / 60000.0)); stutterTimePct = R1 ($st.stutMs * 100 / $tot); below60Pct = R1 ($st.lowMs * 100 / $tot); smoothPct = R1 ($st.smooth * 100 / [math]::Max(1, $n - 1)); roughPct = R1 ($st.rough * 100 / [math]::Max(1, $n - 1)); freezeN = $st.frz; freezeMaxMs = [int]$st.frzMax; pauseS = R1 ($st.gapMs / 1000) }
-        $fpsTl = @($st.fpsTl); $ftMaxTl = @($st.ftMaxTl | ForEach-Object { R1 $_ })
         $e = $byApp[$pick]
-        if ($e.cbn -gt 0) { $cpuBusyRatio = R1 (($e.cb / $e.cbn) / ($tot / $n) * 100) }
-        $pres = [ordered]@{}
-        if ($e.modes.Count) { $top = @($e.modes.GetEnumerator() | Sort-Object Value -Descending)[0]; $pres.mode = [string]$top.Key; $pres.modePct = R1 ($top.Value * 100 / $n) }
-        if ($e.syncN -gt 0) { $pres.vsync = ($e.sync / $e.syncN) -ge 0.9 }
-        if ($e.tearN -gt 0) { $pres.tearing = ($e.tear / $e.tearN) -ge 0.5 }
-        if ($e.dispN -gt 0) { $pres.droppedPct = R1 ($e.drop * 100 / $e.dispN); $pres.displayedFps = R1 (($e.dispN - $e.drop) * 1000.0 / $tot) }
-        if ($e.aen -gt 0) { $pres.animErrMs = [math]::Round($e.ae / $e.aen, 2) }
-        if ($pres.Count) { $present = $pres }
-        if ($e.lat.Count -ge 20) { $la = $e.lat.ToArray(); [Array]::Sort($la); $latency = [ordered]@{ n = $la.Length; med = R1 $la[[int][math]::Floor(($la.Length - 1) / 2)]; p95 = R1 $la[[int][math]::Floor(($la.Length - 1) * 0.95)] } }
-        if ($byApp[$pick].gbn -gt 0) { $gpuBusyRatio = R1 (($byApp[$pick].gb / $byApp[$pick].gbn) / ($tot / $n) * 100) }
+        $pmApp = ($pick -split '\|')[0]; try { $pmPid = [int](($pick -split '\|')[1]) } catch {}
+        $st = $null
+        if ($pmFast) { try { $st = [PcbPm]::Stats($e.ft.ToArray(), $e.ts.ToArray(), $tsAbs, $Seconds, $pmPre) } catch { $st = $null } }
+        if ($null -eq $st) { $st = PmStatsPs $e.ft.ToArray() $e.ts.ToArray() $tsAbs $Seconds $pmPre; $pmCalc = 'ps' }
+        if ($st.n -lt 30) { $pmNote = '측정하는 동안 게임 프레임이 거의 없음(게임 화면을 맨 앞에 두고 플레이했는지 확인)' }
+        else {
+          $n = $st.n; $tot = $st.tot
+          $fps = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($st.s1 / $st.w1)); low01 = R1 (1000.0 / ($st.s01 / $st.w01)); p50ms = R1 $st.med; p99ms = R1 $st.p99; maxms = R1 $st.max; stutters = $st.stut; stutterPerMin = R1 ($st.stut / ($tot / 60000.0)); stutterTimePct = R1 ($st.stutMs * 100 / $tot); below60Pct = R1 ($st.lowMs * 100 / $tot); smoothPct = R1 ($st.smooth * 100 / [math]::Max(1, $n - 1)); roughPct = R1 ($st.rough * 100 / [math]::Max(1, $n - 1)); freezeN = $st.frz; freezeMaxMs = [int]$st.frzMax; pauseS = R1 ($st.gapMs / 1000) }
+          # 프레임 시간이 거의 일정(90% 이상이 중간값 ±3%)하면 FPS 제한에 걸려 있다는 뜻(제한값 = 1000 / 중간값)
+          if ($st.band -ge $n * 0.9 -and $st.med -gt 0) { $fps.capFps = [int][math]::Round(1000.0 / $st.med) }
+          $fpsTl = @($st.fpsTl); $ftMaxTl = @($st.ftMaxTl | ForEach-Object { R1 $_ })
+          # 표시 방식·지연 같은 값은 측정 시간 안의 프레임으로(시각을 측정 시작과 맞출 수 없으면 전체)
+          $ag = $(if ($st.abs) { $e.w } else { $e.a })
+          if ($ag.cbn -gt 0) { $cpuBusyRatio = R1 (($ag.cb / $ag.cbn) / ($tot / $n) * 100) }
+          $pres = [ordered]@{}
+          if ($ag.modes.Count) { $top = @($ag.modes.GetEnumerator() | Sort-Object Value -Descending)[0]; $pres.mode = [string]$top.Key; $pres.modePct = R1 ($top.Value * 100 / $n) }
+          if ($ag.syncN -gt 0) { $pres.vsync = ($ag.sync / $ag.syncN) -ge 0.9 }
+          if ($ag.tearN -gt 0) { $pres.tearing = ($ag.tear / $ag.tearN) -ge 0.5 }
+          if ($ag.dispN -gt 0) { $pres.droppedPct = R1 ($ag.drop * 100 / $ag.dispN); $pres.displayedFps = R1 (($ag.dispN - $ag.drop) * 1000.0 / $tot) }
+          if ($ag.aen -gt 0) { $pres.animErrMs = [math]::Round($ag.ae / $ag.aen, 2) }
+          if ($pres.Count) { $present = $pres }
+          if ($ag.lat.Count -ge 20) { $la = $ag.lat.ToArray(); [Array]::Sort($la); $latency = [ordered]@{ n = $la.Length; med = R1 $la[[int][math]::Floor(($la.Length - 1) / 2)]; p95 = R1 $la[[int][math]::Floor(($la.Length - 1) * 0.95)] } }
+          if ($ag.gbn -gt 0) { $gpuBusyRatio = R1 (($ag.gb / $ag.gbn) / ($tot / $n) * 100) }
+        }
       } else { $pmNote = '게임 프레임을 찾지 못함(게임이 실행 중이었는지 확인)' }
-    } catch { $pmNote = 'PresentMon 결과를 읽지 못함' } finally { if ($sr) { $sr.Close() } }
+    } catch { $pmNote = 'PresentMon 결과를 읽지 못함' }
   }
-  Remove-Item $pmCsv -ErrorAction SilentlyContinue
 }
+# PresentMon 을 못 띄운 경우에도(Start-Process 가 결과 파일을 먼저 만들어 둠) 임시 파일 정리
+Remove-Item -LiteralPath $pmCsv, $pmErr, $pmOut -Force -ErrorAction SilentlyContinue
 
 # ---------- nvidia-smi 결과 ----------
 $nvT = @(); $nvU = @(); $nvC = @(); $nvP = @(); $nvF = @(); $nvM = @(); $nvMc = @(); $nvPs = @(); $rsnN = 0; $rsnPcap = 0; $rsnTherm = 0; $rsnHw = 0
 if (Test-Path $nvCsv) {
   $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
-  foreach ($ln in (Get-Content $nvCsv)) {
+  # 측정 시간만큼만(측정이 끝난 뒤 더 쌓인 줄은 버림: 그래프 시간축을 CPU·FPS 그래프와 맞춤)
+  foreach ($ln in @(Get-Content -LiteralPath $nvCsv | Select-Object -First $Seconds)) {
     $f = @($ln.Split(',') | ForEach-Object { $_.Trim() })
     if ($f.Count -ge 5) {
       # [N/A](지원 안 하는 값)여도 그 초는 빈 칸($null)으로 넣어 FPS 그래프와 시간축이 어긋나지 않게 (평균·최대는 빈 칸을 빼고 계산)
@@ -631,8 +953,8 @@ if (Test-Path $nvCsv) {
       }
     }
   }
-  Remove-Item $nvCsv -ErrorAction SilentlyContinue
 }
+Remove-Item -LiteralPath $nvCsv, $nvOut, $nvErr -Force -ErrorAction SilentlyContinue
 
 # ---------- 요약 ----------
 $cpuA = @($tl | ForEach-Object { $_.cpu }); $coreA = @($tl | ForEach-Object { $_.core }); $gpuA = @($tl | ForEach-Object { $_.gpu }); $memA = @($tl | ForEach-Object { $_.mem })
@@ -688,13 +1010,20 @@ if ($gameIds.Count) {
 $verd = New-Object System.Collections.ArrayList
 $bottle = '판단 어려움'
 $gu = $gpu.utilAvg; $ca = Avg $coreA
-# 게임 자체·드라이버 FPS 제한(서든 200 등)에 붙어 있는지: 흔한 상한값 ±2.5fps, 그래픽이 꽉 차지 않았을 때 (웹 앱 판정과 같은 기준)
+# 게임 자체·드라이버 FPS 제한(서든 200 등)에 붙어 있는지 (웹 앱 판정과 같은 기준, 그래픽이 꽉 차지 않았을 때):
+#  흔한 상한값·모니터 주사율·리플렉스/G-SYNC 자동 제한(주사율 - 주사율²/3600: 144Hz→138) ±2.5fps,
+#  목록에 없는 값(117·141 등)이라도 프레임 시간이 거의 일정하면 그 값(GPU Busy 85% 이상이면 그래픽 한계일 수 있어 뺌)
+# 제한기의 대기 시간은 CPU 사용률·CPU Busy 로 잡혀 CPU 병목처럼 보이므로 제한을 CPU 보다 먼저 봄
 $capAt = $null
-if ($fps -and $fps.avg -and -not ($null -ne $gu -and $gu -ge 90)) { foreach ($c in @(60, 75, 100, 120, 144, 165, 200, 240, 300, $hz)) { if ($c -and [math]::Abs($fps.avg - $c) -lt 2.5) { $capAt = $c; break } } }
+if ($fps -and $fps.avg -and -not ($null -ne $gu -and $gu -ge 90)) {
+  $capList = @(60, 75, 100, 120, 144, 165, 200, 240, 300, $hz); if ($hz -gt 60) { $capList += [int][math]::Round($hz - $hz * $hz / 3600) }
+  foreach ($c in $capList) { if ($c -and [math]::Abs($fps.avg - $c) -lt 2.5) { $capAt = $c; break } }
+  if (-not $capAt -and $fps.capFps -and -not ($null -ne $gpuBusyRatio -and $gpuBusyRatio -ge 85)) { $capAt = $fps.capFps }
+}
 if ($null -ne $gu) {
   if ($gu -ge 90) { $bottle = '그래픽' }
-  elseif ($null -ne $ca -and $ca -ge 85) { $bottle = 'CPU' }
   elseif ($capAt) { $bottle = ('프레임 제한 {0}fps(게임·드라이버 FPS 제한 또는 수직 동기화)' -f $capAt) }
+  elseif ($null -ne $ca -and $ca -ge 85) { $bottle = 'CPU' }
   elseif ($gu -lt 75) { $bottle = 'CPU 또는 게임 엔진' }
   else { $bottle = '여유 있음' }
 }
@@ -715,7 +1044,7 @@ if ($fps) {
   if ($fps.roughPct -ge 10) { [void]$verd.Add(('프레임 시간이 고르지 않음(앞 프레임과 8ms 넘게 차이 {0}%) - 화면이 덜컥거려 보일 수 있음' -f $fps.roughPct)) }
 }
 if ($present) {
-  if ($present.mode -match 'Copy') { [void]$verd.Add(('게임이 창 모드(복사 방식: {0})로 실행 중 - 게임 옵션을 전체 화면으로 바꾸면 FPS·입력 지연이 좋아져요' -f $present.mode)) }
+  if ($present.mode -match '^Composed: Copy') { [void]$verd.Add(('게임이 창 모드(복사 방식: {0})로 실행 중 - 게임 옵션을 전체 화면으로 바꾸면 FPS·입력 지연이 좋아져요' -f $present.mode)) }
   if ($present.vsync -and $fps -and $hz -and $fps.avg -lt $hz * 0.9) { [void]$verd.Add('수직 동기화(V-Sync) 켜짐 + FPS가 주사율보다 낮음 - 프레임이 반토막으로 떨어지거나 입력 지연이 커질 수 있어요. 게임·드라이버에서 끄세요') }
   if ($null -ne $present.droppedPct -and $present.droppedPct -ge 10 -and $fps -and $hz -and $fps.avg -lt $hz) { [void]$verd.Add(('화면에 못 나간 프레임 {0}% (FPS가 주사율보다 낮은데도) - 창 모드·수직 동기화·오버레이 프로그램 확인' -f $present.droppedPct)) }
 }
@@ -747,7 +1076,7 @@ if (-not $verd.Count) { [void]$verd.Add('측정 중 눈에 띄는 문제가 없�
 
 $result = [ordered]@{
   v = 1; kind = 'game'; seat = $seatVal; computer = $computer; time = $stamp.ToString('yyyy-MM-dd HH:mm'); durationS = $Seconds
-  app = $(if ($pmApp) { $pmApp } else { $gameExe }); admin = $isAdmin; pmUsed = [bool]$pmProc; pmNote = $pmNote; awayS = $awayS
+  app = $(if ($pmApp) { $pmApp } else { $gameExe }); admin = $isAdmin; pmUsed = [bool]$pmProc; pmNote = $pmNote; awayS = $awayS; pmMode = $(if ($pmProc) { if ($pmStdout) { 'live' } else { 'file' } } else { $null }); pmCalc = $pmCalc
   cpuName = $cpuName; gpuName = $gpuName; ramGB = $ramGB; hz = $hz; resW = $resW; resH = $resH
   fps = $fps; gpuBusyPct = $gpuBusyRatio; cpuBusyPct = $cpuBusyRatio; present = $present; latency = $latency; bottleneck = $bottle
   cpu = [ordered]@{ avg = (Avg $cpuA); max = (Mx $cpuA); coreAvg = (Avg $coreA); coreMax = (Mx $coreA); clockStart = $clkStart; clockEnd = $clkEnd }
@@ -804,8 +1133,11 @@ try { $code | Out-File -FilePath $desk -Encoding ascii -ErrorAction Stop; Say ('
 if ($Share) {
   # 연결 안 되는 공유 폴더에서 오래 멈추지 않도록 별도 작업으로 10초까지만 기다림
   $job = Start-Job -ScriptBlock { param($sh, $fn, $cd) try { if (-not (Test-Path $sh)) { New-Item -ItemType Directory -Path $sh -Force | Out-Null }; $cd | Out-File -FilePath (Join-Path $sh $fn) -Encoding ascii -ErrorAction Stop; 'OK' } catch { 'ERR' } } -ArgumentList $Share, $fname, $code
-  $done = Wait-Job $job -Timeout 10
-  $res = $null; if ($done) { $res = Receive-Job $job }
+  # 기다리는 동안에도 창이 멈추지 않게(Wait-Job 은 창 메시지를 처리하지 못함)
+  if ($gui) { SetProgress '공유 폴더에 저장하는 중...' 100 '' }
+  $w = [System.Diagnostics.Stopwatch]::StartNew()
+  while (([string]$job.State) -in @('NotStarted', 'Running') -and $w.Elapsed.TotalSeconds -lt 10) { Pump 100 }
+  $res = $null; if (([string]$job.State) -eq 'Completed') { $res = Receive-Job $job }
   Remove-Job $job -Force -ErrorAction SilentlyContinue
   if ($res -eq 'OK') { Say ('  공유 폴더에도 저장: {0}' -f (Join-Path $Share $fname)) Green } else { Say '  공유 폴더 저장 실패(권한·경로·연결 확인)' Red }
 }
@@ -816,8 +1148,8 @@ $script:capture = $false
 if ($gui) {
   $script:pfAllowClose = $true
   try { if ($script:pf -and -not $script:pf.IsDisposed) { $script:pf.Close(); $script:pf.Dispose() } } catch {}
-  try { ShowResult $result $script:capLines $code $desk } catch { $gui = $false; ShowConsole; Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
+  try { ShowResult $result $script:capLines $code $desk } catch { $gui = $false; [void](ShowConsole); Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
 }
-# bat 으로 콘솔 모드 실행이면 결과를 읽을 수 있게 기다림(bat 은 더 이상 pause 하지 않음)
-if (-not $gui -and $env:PCB_BAT) { ShowConsole; try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} }
+# bat 으로 콘솔 모드 실행이면 결과를 읽을 수 있게 기다림(bat 은 더 이상 pause 하지 않음). 콘솔을 보여 줄 수 없으면 기다리지 않음
+if (-not $gui -and $env:PCB_BAT) { if ((ShowConsole) -or -not $env:PCB_HIDE) { try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} } }
 exit 0

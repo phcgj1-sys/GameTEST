@@ -27,10 +27,26 @@ function Say($t, $c) { if ($c) { Write-Host $t -ForegroundColor $c } else { Writ
 $gui = $false
 # 콘솔 창 보이기/숨기기(bat 은 콘솔을 숨긴 채 시작함. 창 화면을 못 쓰면 콘솔을 다시 보여 줌)
 $script:conOk = $false
-try { Add-Type -Name Win -Namespace PcbCon -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);' -ErrorAction Stop; $script:conOk = $true } catch {}
-function ShowConsole { if (-not $script:conOk) { return }; try { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 5) } } catch {} }
+try { Add-Type -Name Win -Namespace PcbCon -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] list, uint n);' -IgnoreWarnings -ErrorAction Stop; $script:conOk = $true } catch {}
+function ShowConsole { if (-not $script:conOk) { return $false }; try { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 5); return $true } } catch {}; return $false }
+# 콘솔로 진행해야 하는데 bat 이 숨긴 콘솔을 다시 보여 줄 수 없으면(보안 정책으로 Add-Type 이 막힌 PC 등) 보이지 않는 창에서 입력을 기다리지 않게 끝냄 → bat 이 오류 창을 띄움
+function NeedConsole { if (-not (ShowConsole) -and $env:PCB_HIDE) { exit 1 } }
 if (-not $NoGui) { try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; [System.Windows.Forms.Application]::EnableVisualStyles(); $gui = $true } catch { $gui = $false } }
-if (-not $gui) { ShowConsole }
+if (-not $gui) { NeedConsole }
+# 바로가기(인수 포함)·관리자 권한으로 실행 등으로 cmd 가 이 프로그램만을 위해 콘솔을 만든 경우(콘솔에 cmd·PowerShell 뿐)에도 콘솔을 숨김.
+# PowerShell·명령 프롬프트 창에서 실행했으면 그 창(콘솔을 같이 쓰는 프로그램이 더 있음)은 그대로 둠
+if ($gui -and $env:PCB_MAYHIDE -and -not $env:PCB_HIDE -and $script:conOk) {
+  try { $cl = New-Object 'uint32[]' 8; if ([PcbCon.Win]::GetConsoleProcessList($cl, 8) -le 2) { $h = [PcbCon.Win]::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { [void][PcbCon.Win]::ShowWindow($h, 0); $env:PCB_HIDE = 'self' } } } catch {}
+}
+# 한 번에 하나만: 두 번 누르면 창이 두 개 뜨고 핑·접속 시간 측정이 서로 섞임
+$script:mtx = $null; $own = $true
+try { $script:mtx = New-Object System.Threading.Mutex($false, 'Local\pcbang_pc_check'); $own = $script:mtx.WaitOne(0) }
+catch { $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }; $own = -not ($ex -is [System.UnauthorizedAccessException]) }
+if (-not $own) {
+  $msg = 'PC 점검이 이미 실행 중이에요. 먼저 띄운 창(작업 표시줄)을 확인하세요.'
+  if ($gui) { try { [void][System.Windows.Forms.MessageBox]::Show($msg, 'PC방 게임 점검') } catch {} } else { Say $msg Yellow; if ($env:PCB_BAT) { try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} } }
+  exit 0
+}
 $uiFont = $null; $uiBig = $null
 if ($gui) { $uiFont = New-Object System.Drawing.Font('Malgun Gothic', 10); $uiBig = New-Object System.Drawing.Font('Malgun Gothic', 14, [System.Drawing.FontStyle]::Bold) }
 $script:pf = $null; $script:pfAllowClose = $false; $script:pPhase = $null; $script:pBar = $null; $script:pLog = $null
@@ -40,7 +56,7 @@ function UiButton($form, $text, $x, $y, $w) { $b = New-Object System.Windows.For
 function UiLog($line) {
   try {
     if ($script:pf.IsDisposed) { $script:pf = $null; return }
-    if ($line -match '^\[(\d)/9\]\s*(.+)$') { $script:pPhase.Text = ('{0}/9  {1}' -f $matches[1], $matches[2]); $script:pBar.Value = [int]([int]$matches[1] * 100 / 9) }
+    if ($line -match '^\[(\d)/9\]\s*(.+)$') { $script:pPhase.Text = ('{0}/9  {1}' -f $matches[1], ($matches[2] -replace '\s*\(.*$', '')); $script:pBar.Value = [int]([int]$matches[1] * 100 / 9) }
     if ($line -notmatch '^=+$') { $script:pLog.AppendText($line.TrimEnd() + "`r`n") }
     [System.Windows.Forms.Application]::DoEvents()
   } catch {}
@@ -55,7 +71,7 @@ function ShowProgress($sub) {
   $f = New-Object System.Windows.Forms.Form
   $f.Text = 'PC방 게임 점검 - 점검 중'; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.Font = $uiFont
   $f.ClientSize = New-Object System.Drawing.Size(560, 400)
-  $script:pPhase = UiLabel $f '준비 중...' 18 12 530 30; $script:pPhase.Font = $uiBig
+  $script:pPhase = UiLabel $f '준비 중...' 18 12 530 30; $script:pPhase.Font = $uiBig; $script:pPhase.AutoEllipsis = $true
   [void](UiLabel $f $sub 18 44 530 22)
   $script:pBar = New-Object System.Windows.Forms.ProgressBar; $script:pBar.SetBounds(18, 70, 524, 20); $script:pBar.Minimum = 0; $script:pBar.Maximum = 100; $f.Controls.Add($script:pBar)
   $script:pLog = New-Object System.Windows.Forms.TextBox; $script:pLog.Multiline = $true; $script:pLog.ReadOnly = $true; $script:pLog.ScrollBars = 'Vertical'
@@ -71,21 +87,30 @@ function ShowResult($warnList, $okList, $notes, $code, $filePath) {
   $big = UiLabel $f '' 18 12 580 32; $big.Font = $uiBig
   if ($warnList.Count) { $big.Text = ('손볼 곳 {0}개' -f $warnList.Count); $big.ForeColor = [System.Drawing.Color]::DarkOrange }
   else { $big.Text = '특별히 손볼 곳이 없어요'; $big.ForeColor = [System.Drawing.Color]::SeaGreen }
-  $lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.HeaderStyle = 'None'; $lv.ShowItemToolTips = $true
-  $lv.SetBounds(18, 50, 584, 380); $lv.Anchor = 'Top, Bottom, Left, Right'; [void]$lv.Columns.Add('', 2000)
-  foreach ($w in $warnList) { $it = New-Object System.Windows.Forms.ListViewItem(('▲ ' + $w)); $it.ForeColor = [System.Drawing.Color]::DarkOrange; $it.ToolTipText = [string]$w; [void]$lv.Items.Add($it) }
-  foreach ($k in $okList) { $it = New-Object System.Windows.Forms.ListViewItem(('○ ' + $k)); $it.ForeColor = [System.Drawing.Color]::SeaGreen; $it.ToolTipText = [string]$k; [void]$lv.Items.Add($it) }
-  $f.Controls.Add($lv)
-  $nt = UiLabel $f (($notes -join "`r`n")) 18 436 584 54; $nt.Anchor = 'Bottom, Left, Right'
+  # 항목마다 줄바꿈(긴 경고의 뒤쪽 조치 방법까지 보이게). 읽기 전용, 둘째 줄부터는 표시(▲·○) 뒤에 맞춰 들여 씀
+  $rt = New-Object System.Windows.Forms.RichTextBox; $rt.ReadOnly = $true; $rt.WordWrap = $true; $rt.DetectUrls = $false; $rt.ScrollBars = 'Vertical'
+  $rt.BorderStyle = 'FixedSingle'; $rt.BackColor = [System.Drawing.SystemColors]::Window
+  $rt.SetBounds(18, 50, 584, 340); $rt.Anchor = 'Top, Bottom, Left, Right'
+  $f.Controls.Add($rt)
+  $items = New-Object System.Collections.ArrayList
+  foreach ($w in $warnList) { [void]$items.Add(@('▲ ', [string]$w, [System.Drawing.Color]::DarkOrange)) }
+  foreach ($k in $okList) { [void]$items.Add(@('○ ', [string]$k, [System.Drawing.Color]::SeaGreen)) }
+  foreach ($it in $items) {
+    $rt.SelectionStart = $rt.TextLength; $rt.SelectionLength = 0; $rt.SelectionColor = $it[2]; $rt.SelectionHangingIndent = 20
+    $rt.AppendText(($it[0] + $it[1] + "`n"))
+  }
+  $rt.SelectionStart = 0; $rt.SelectionLength = 0
+  $nt = UiLabel $f (($notes -join "`r`n")) 18 396 584 96; $nt.Anchor = 'Bottom, Left, Right'; $nt.AutoEllipsis = $true
   $msg = UiLabel $f '' 18 540 400 24; $msg.Anchor = 'Bottom, Left'
   $b1 = UiButton $f '결과 코드 복사' 18 498 130; $b1.Anchor = 'Bottom, Left'
   $b1.Add_Click({ try { Set-Clipboard -Value $code -ErrorAction Stop; $msg.Text = '복사했어요. 웹 앱 [내 사양] 탭에 붙여넣으세요.' } catch { try { $code | clip.exe; $msg.Text = '복사했어요.' } catch { $msg.Text = '복사하지 못했어요.' } } }.GetNewClosure())
   $b2 = UiButton $f '결과 파일 위치' 154 498 130; $b2.Anchor = 'Bottom, Left'
-  $b2.Add_Click({ if ($filePath -and (Test-Path -LiteralPath $filePath)) { Start-Process explorer.exe ('/select,"{0}"' -f $filePath) } else { $msg.Text = '결과 파일이 없어요.' } }.GetNewClosure())
+  $b2.Add_Click({ $f.TopMost = $false; if ($filePath -and (Test-Path -LiteralPath $filePath)) { Start-Process explorer.exe ('/select,"{0}"' -f $filePath) } else { $msg.Text = '결과 파일이 없어요.' } }.GetNewClosure())
   $web = Join-Path $base 'index.html'
   $b3 = UiButton $f '웹 앱 열기' 290 498 110; $b3.Anchor = 'Bottom, Left'
-  $b3.Add_Click({ if (Test-Path -LiteralPath $web) { Start-Process $web } else { $msg.Text = '이 폴더에 index.html(웹 앱)이 없어요.' } }.GetNewClosure())
-  $b4 = UiButton $f '닫기' 502 498 100; $b4.Anchor = 'Bottom, Right'; $b4.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.AcceptButton = $b4
+  # 결과 창은 맨 위 고정이라 버튼으로 연 브라우저·탐색기 창이 밑에 깔리지 않게 고정을 풂. 웹 앱은 탐색기를 거쳐 기본 브라우저로(관리자 권한으로 실행했어도 일반 권한으로 열림)
+  $b3.Add_Click({ $f.TopMost = $false; if (Test-Path -LiteralPath $web) { Start-Process explorer.exe ('"{0}"' -f $web) } else { $msg.Text = '이 폴더에 index.html(웹 앱)이 없어요.' } }.GetNewClosure())
+  $b4 = UiButton $f '닫기' 502 498 100; $b4.Anchor = 'Bottom, Right'; $b4.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.AcceptButton = $b4; $f.ActiveControl = $b4
   [void]$f.ShowDialog(); $f.Dispose()
 }
 function Round1($v) { if ($null -eq $v) { return $null } return [math]::Round([double]$v, 1) }
@@ -124,11 +149,13 @@ function RunExe($file, $argLine, $ms) {
     $p = [System.Diagnostics.Process]::Start($psi)
     $so = $p.StandardOutput.ReadToEndAsync()
     $se = $p.StandardError.ReadToEndAsync()
-    if ($p.WaitForExit($ms)) {
-      if ($so.Wait(1000)) { return $so.Result }
-      return $null
+    # 조금씩 기다리며 창 메시지 처리(진행 창이 '응답 없음'이 되지 않게)
+    $swE = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $p.WaitForExit(40)) {
+      if ($script:pf) { [System.Windows.Forms.Application]::DoEvents() }
+      if ($swE.ElapsedMilliseconds -ge $ms) { try { $p.Kill() } catch {}; return $null }
     }
-    try { $p.Kill() } catch {}
+    if ($so.Wait(1000)) { return $so.Result }
     return $null
   } catch {
     if ($p) { try { $p.Kill() } catch {} }
@@ -162,7 +189,13 @@ function InvokeTimed($code, $argList, $ms) {
   [void]$ps.AddScript($code)
   foreach ($a in $argList) { [void]$ps.AddArgument($a) }
   $h = $ps.BeginInvoke()
-  if ($h.AsyncWaitHandle.WaitOne($ms)) {
+  # 조금씩 기다리며 창 메시지 처리(공유 폴더 PC가 꺼져 있어도 진행 창이 '응답 없음'이 되지 않게)
+  $swT = [System.Diagnostics.Stopwatch]::StartNew(); $fin = $false
+  while (-not ($fin = $h.AsyncWaitHandle.WaitOne(40))) {
+    if ($script:pf) { [System.Windows.Forms.Application]::DoEvents() }
+    if ($swT.ElapsedMilliseconds -ge $ms) { break }
+  }
+  if ($fin) {
     $r = $null
     try { $r = @($ps.EndInvoke($h)) } catch {}
     try { $ps.Dispose() } catch {}
@@ -207,7 +240,7 @@ Say '==============================================' Cyan
 Say '  PC방 게임 점검 - 윈도우 점검 프로그램' Cyan
 Say '==============================================' Cyan
 Say '약 45초 걸립니다. 창을 닫지 마세요.'
-if ($gui) { $subTxt = ('컴퓨터 이름: {0}' -f $computer); if ($null -ne $seatVal) { $subTxt = ('좌석 {0}  (컴퓨터 이름: {1})  · 약 45초 걸려요' -f $seatVal, $computer) }; try { ShowProgress $subTxt } catch { $gui = $false; $script:pf = $null; ShowConsole } }
+if ($gui) { $subTxt = ('컴퓨터 이름: {0}' -f $computer); if ($null -ne $seatVal) { $subTxt = ('좌석 {0}  (컴퓨터 이름: {1})  · 약 45초 걸려요' -f $seatVal, $computer) }; try { ShowProgress $subTxt } catch { $gui = $false; $script:pf = $null; NeedConsole } }
 if ($null -ne $seatVal) { Say ("좌석: {0}  (컴퓨터 이름: {1})" -f $seatVal, $computer) } else { Say ("컴퓨터 이름: {0}" -f $computer) }
 Say ''
 
@@ -225,7 +258,21 @@ if ($cpu) {
   Say ("      {0} ({1}코어 {2}스레드)" -f $result.cpu, $result.cores, $result.threads)
 }
 # CPU를 많이 쓰는 프로그램 (2초 동안 측정, 이름만)
+# 성능 카운터로 재면 관리자 권한 없이도 서비스·SYSTEM 프로세스(윈도우 업데이트·백신 검사·서비스로 숨은 채굴 프로그램)까지 보임.
+# 안 되면(카운터가 꺼진 PC 등) Get-Process 로(이때는 내 계정 프로그램만 보임)
+function ProcRaw {
+  $m = @{}; $ts = 0.0
+  foreach ($r in @(Get-CimInstance Win32_PerfRawData_PerfProc_Process -OperationTimeoutSec 4 -ErrorAction Stop)) {
+    $id = [int]$r.IDProcess
+    if ($id -le 0 -or $id -eq $PID -or $r.Name -eq '_Total' -or $r.Name -eq 'Idle') { continue }
+    $t = [double]$r.Timestamp_Sys100NS; if ($t -gt $ts) { $ts = $t }
+    $m[$id] = @([double]$r.PercentProcessorTime, (([string]$r.Name) -replace '#\d+$', ''))
+  }
+  return @{ m = $m; ts = $ts }
+}
 try {
+  $rawA = $null
+  try { $rawA = ProcRaw; if (-not $rawA.m.Count -or $rawA.ts -le 0) { $rawA = $null } } catch { $rawA = $null }
   $snapA = @{}
   foreach ($p in @(Get-Process)) {
     try { if ($p.Id -ne $PID -and $p.Id -ne 0 -and $null -ne $p.CPU) { $snapA[$p.Id] = @([double]$p.CPU, $p.ProcessName) } } catch {}
@@ -233,17 +280,32 @@ try {
   $swP = [System.Diagnostics.Stopwatch]::StartNew()
   Nap 2000
   $secs = $swP.Elapsed.TotalSeconds
+  # 이름별로 CPU 코어 몇 개 분량을 썼는지(같은 이름 여러 개는 합침). PID 가 그 사이 다른 프로그램에 다시 쓰였으면 뺌
   $byName = @{}
-  foreach ($p in @(Get-Process)) {
+  if ($rawA) {
     try {
-      if ($snapA.ContainsKey($p.Id) -and $null -ne $p.CPU -and $snapA[$p.Id][1] -eq $p.ProcessName) {
-        $d = [double]$p.CPU - $snapA[$p.Id][0]
-        if ($d -gt 0) { if ($byName.ContainsKey($p.ProcessName)) { $byName[$p.ProcessName] += $d } else { $byName[$p.ProcessName] = $d } }
-      }
-    } catch {}
+      $rawB = ProcRaw; $dts = $rawB.ts - $rawA.ts
+      if ($dts -gt 0) {
+        foreach ($id in @($rawB.m.Keys)) {
+          if (-not $rawA.m.ContainsKey($id) -or $rawA.m[$id][1] -ne $rawB.m[$id][1]) { continue }
+          $d = ($rawB.m[$id][0] - $rawA.m[$id][0]) / $dts; $nm = $rawB.m[$id][1]
+          if ($d -gt 0) { if ($byName.ContainsKey($nm)) { $byName[$nm] += $d } else { $byName[$nm] = $d } }
+        }
+      } else { $rawA = $null }
+    } catch { $rawA = $null; $byName = @{} }
+  }
+  if (-not $rawA) {
+    foreach ($p in @(Get-Process)) {
+      try {
+        if ($snapA.ContainsKey($p.Id) -and $null -ne $p.CPU -and $snapA[$p.Id][1] -eq $p.ProcessName) {
+          $d = ([double]$p.CPU - $snapA[$p.Id][0]) / $secs
+          if ($d -gt 0) { if ($byName.ContainsKey($p.ProcessName)) { $byName[$p.ProcessName] += $d } else { $byName[$p.ProcessName] = $d } }
+        }
+      } catch {}
+    }
   }
   $lp = [Environment]::ProcessorCount; if (-not $lp) { $lp = 1 }
-  $top = @($byName.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { [ordered]@{ name = [string]$_.Key; pct = (Round1 ($_.Value / $secs / $lp * 100)) } })
+  $top = @($byName.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { [ordered]@{ name = [string]$_.Key; pct = (Round1 ($_.Value / $lp * 100)) } })
   $result.topProcs = [object[]]$top
   if ($top.Count) { Say ("      CPU 사용 상위: {0}" -f (($top | ForEach-Object { "{0} {1}%" -f $_.name, $_.pct }) -join ', ')) }
 } catch {}
@@ -255,11 +317,12 @@ try { $bb = Get-CimInstance Win32_BaseBoard -OperationTimeoutSec 5 | Select-Obje
 Say '[2/9] 그래픽카드 확인' Yellow
 $gpus = @()
 $regBase = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-$regVram = @{}
+$regVram = @{}; $regVramKey = @{}
 Get-ChildItem $regBase | ForEach-Object {
   $p = Get-ItemProperty $_.PSPath
   $mem = RegBytes $p.'HardwareInformation.qwMemorySize'
   if (-not $mem) { $mem = RegBytes $p.'HardwareInformation.MemorySize' }
+  if ($mem -and [string]$_.PSPath -match '\\(\d{4})$') { $regVramKey[$matches[1]] = [double]$mem }
   if ($p.DriverDesc -and $mem) { $regVram[$p.DriverDesc] = [double]$mem }
 }
 $hz = $null
@@ -267,7 +330,9 @@ Get-CimInstance Win32_VideoController | ForEach-Object {
   $name = ($_.Name -replace '\s+', ' ').Trim()
   if ($name -match 'Microsoft Basic|Remote Display|Virtual|Parsec|Meta Virtual|Citrix') { $virtual = $true } else { $virtual = $false }
   $bytes = $null
-  if ($regVram.ContainsKey($_.Name)) { $bytes = $regVram[$_.Name] } elseif ($_.AdapterRAM -and [double]$_.AdapterRAM -lt 4293918720) { $bytes = [double]$_.AdapterRAM }
+  # 이 장치 자신의 드라이버 키(Enum\장치 ID 의 Driver = {클래스}\000N)에서 먼저: 카드 교체·노하드 이미지로 같은 이름 키가 여럿 남아 있어도 맞는 값(3060 8GB/12GB 구분)
+  if ($_.PNPDeviceID) { $drvK = RegVal ('HKLM:\SYSTEM\CurrentControlSet\Enum\' + $_.PNPDeviceID) 'Driver'; if ([string]$drvK -match '\\(\d{4})$' -and $regVramKey.ContainsKey($matches[1])) { $bytes = $regVramKey[$matches[1]] } }
+  if ($bytes) {} elseif ($regVram.ContainsKey($_.Name)) { $bytes = $regVram[$_.Name] } elseif ($_.AdapterRAM -and [double]$_.AdapterRAM -lt 4293918720) { $bytes = [double]$_.AdapterRAM }
   $vram = $null; if ($bytes) { $vram = [math]::Round($bytes / 1GB, 1) }
   $rr = [double]$_.CurrentRefreshRate
   if ($rr -gt 1 -and $rr -lt 1000 -and -not $hz -and -not $virtual) { $hz = [int]$rr }
@@ -293,7 +358,7 @@ try {
   $smi = $null
   foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c)) { $smi = $c; break } }
   if ($smi) {
-    $out = RunExe $smi '--query-gpu=name,temperature.gpu,utilization.gpu,clocks.sm,clocks.max.sm,power.draw,power.limit,pcie.link.gen.current,pcie.link.width.current,pcie.link.width.max,driver_version,fan.speed --format=csv,noheader,nounits' 5000
+    $out = RunExe $smi '--query-gpu=name,temperature.gpu,utilization.gpu,clocks.sm,clocks.max.sm,power.draw,power.limit,pcie.link.gen.current,pcie.link.width.current,pcie.link.width.max,driver_version,fan.speed,memory.total --format=csv,noheader,nounits' 5000
     if ($out) {
       $line = @(($out -split "`r?`n") | Where-Object { $_.Trim() })[0]
       $f = @(([string]$line -split ',') | ForEach-Object { $_.Trim() })
@@ -313,6 +378,9 @@ try {
           fanPct = (NumOrNull $f[11])
         }
         $result.gpuLive = $gpuLive
+        # VRAM 총량은 nvidia-smi 값이 가장 정확(같은 이름 카드의 레지스트리 키가 여럿일 수 있음)
+        $memMB = $null; if ($f.Count -ge 13) { $memMB = NumOrNull $f[12] }
+        if ($memMB -gt 0) { $nmS = ($f[0] -replace '\s+', ' ').Trim(); foreach ($gp in $gpus) { if ($gp.name -eq $nmS) { $gp.vram = [math]::Round($memMB / 1024, 1) } } }
         $pcie = ''
         if ($gpuLive.pcieWidth) { $pcie = (", PCIe {0}.0 x{1} (최대 x{2}, 쉬는 중엔 낮아질 수 있음)" -f $gpuLive.pcieGen, $gpuLive.pcieWidth, $gpuLive.pcieWidthMax) }
         Say ("      NVIDIA 실시간: 온도 {0}도, 사용률 {1}%, 클럭 {2}/{3}MHz, 전력 {4}/{5}W{6}" -f $gpuLive.tempC, $gpuLive.util, $gpuLive.clockMHz, $gpuLive.clockMaxMHz, $gpuLive.powerW, $gpuLive.powerLimitW, $pcie)
@@ -345,6 +413,14 @@ try {
   }
 } catch {}
 $result.monitors = [object[]](CleanList @($mons | ForEach-Object { $_.name }) $null)
+# 연결 방식: 내장 화면(노트북 eDP·LVDS)인지. 안 되면 건너뜀
+$monConn = @{}
+try {
+  foreach ($mc in @(Get-CimInstance -Namespace 'root/wmi' -ClassName WmiMonitorConnectionParams -OperationTimeoutSec 5 -ErrorAction Stop)) {
+    $ck = ((([string]$mc.InstanceName) -replace '_\d+$', '') -replace '\\', '#').ToUpper() + '#'
+    $monConn[$ck] = [int64]$mc.VideoOutputTechnology
+  }
+} catch {}
 
 $dispSrc = @'
 using System;
@@ -415,8 +491,12 @@ try {
     $mid = $f[8].ToUpper()
     foreach ($mo in $mons) { if ($mo.key -and $mid.Contains($mo.key)) { $nm = $mo.name; break } }
     if (-not $nm -and $f[9] -and $f[9] -notmatch 'Generic|PnP|일반') { $nm = $f[9] }
+    # 0x80000000 내장, 6 LVDS, 11 eDP, 13 내장 UDI
+    $isInt = $false
+    foreach ($ck in $monConn.Keys) { if ($mid.Contains($ck)) { $vt = $monConn[$ck]; if ($vt -eq 2147483648 -or $vt -eq -2147483648 -or $vt -eq 6 -or $vt -eq 11 -or $vt -eq 13) { $isInt = $true }; break } }
     $o = [ordered]@{ name = $nm; res = ("{0}x{1}" -f $f[2], $f[3]); hz = $cur; maxHz = $null; primary = ($f[7] -eq '1'); adapter = $f[1].Trim() }
     if ($mx -gt 0) { $o.maxHz = $mx }
+    if ($isInt) { $o.internal = $true }
     $displays += $o
   }
 } catch {}
@@ -428,8 +508,10 @@ if ($prim -and $prim.hz -gt 1) { $hz = [int]$prim.hz }
 # 주 모니터가 내장 그래픽(메인보드 단자)에 연결됐는지: 외장 그래픽(NVIDIA·Radeon RX·Arc)이 있는데 주 모니터 어댑터가 인텔 UHD/HD·AMD Radeon(TM) Graphics 면
 $result.monitorOnIgpu = $false
 try {
-  $dgpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 5 | Where-Object { $_.Name -match 'NVIDIA|Radeon RX|Radeon Pro|Arc\(TM\) A|Arc\(TM\) B|Intel\(R\) Arc' -and $_.Name -notmatch 'Virtual|Parsec|Basic|Remote' })
-  if ($prim -and $prim.adapter -and $dgpu.Count -and $prim.adapter -match 'Intel\(R\) (UHD|HD|Iris)|Intel\(R\) Graphics|AMD Radeon\(TM\) Graphics|Radeon\(TM\) Graphics|Radeon Vega' -and $prim.adapter -notmatch 'Arc') { $result.monitorOnIgpu = $true }
+  # 라이젠 APU 내장 그래픽(Radeon RX Vega 11 Graphics 등)은 외장으로 치지 않음
+  $dgpu = @(Get-CimInstance Win32_VideoController -OperationTimeoutSec 5 | Where-Object { $_.Name -match 'NVIDIA|Radeon RX|Radeon Pro|Arc\(TM\) A|Arc\(TM\) B|Intel\(R\) Arc' -and $_.Name -notmatch 'Virtual|Parsec|Basic|Remote|Vega \d+ Graphics' })
+  # 노트북 내장 화면은 원래 내장 그래픽에 연결(게임은 외장 그래픽이 그려 넘겨줌)이라 빼고 판정
+  if ($prim -and $prim.adapter -and -not $prim.internal -and $dgpu.Count -and $prim.adapter -match 'Intel\(R\) (UHD|HD|Iris)|Intel\(R\) Graphics|Radeon\(TM\)( RX)? Vega|Radeon (RX )?Vega \d+ Graphics|Radeon\(TM\) Graphics' -and $prim.adapter -notmatch 'Arc') { $result.monitorOnIgpu = $true }
 } catch {}
 if ($prim -and $prim.maxHz) { $result.monitorMaxHz = [int]$prim.maxHz }
 if (-not $result.Contains('monitorMaxHz') -and $displays.Count -le 1) {
@@ -465,11 +547,13 @@ $result.ramGB = [math]::Round($total / 1GB)
 $result.ramSticks = $sticks.Count
 $spd = ($sticks | ForEach-Object { if ($_.ConfiguredClockSpeed) { $_.ConfiguredClockSpeed } else { $_.Speed } } | Measure-Object -Minimum).Minimum
 if ($spd) { $result.ramSpeed = [int]$spd }
-# XMP(메모리 오버클럭 설정) 꺼짐 추정: 실제 동작 속도 < 메모리 정격 속도(Speed / 제품 번호)
+# XMP(메모리 오버클럭 설정) 꺼짐 추정: 실제 동작 속도 < 제품 번호로 알아낸 XMP 정격 속도
+# Speed(램이 표준 규격으로 낼 수 있는 최대 속도)만으로는 판정하지 않음: XMP 없는 일반 램(삼성·하이닉스 DDR5-5600)이
+# CPU 규격 속도(인텔 12~14세대 i5 4800, 라이젠 7000 5200 등)로 도는 건 정상이고 켤 XMP 도 없음
 try {
-  $rated = 0
+  $jedecMax = 0; $xmpRated = 0
   foreach ($st in $sticks) {
-    $sp = [int]$st.Speed; if ($sp -gt $rated) { $rated = $sp }
+    $sp = [int]$st.Speed; if ($sp -gt $jedecMax) { $jedecMax = $sp }
     $pn = ([string]$st.PartNumber).Trim()
     $pr = 0
     if ($pn -match '^F[345]-(\d{4})') { $pr = [int]$matches[1] }
@@ -478,15 +562,18 @@ try {
     elseif ($pn -match '^KHX(\d{4})C') { $pr = [int]$matches[1] }
     elseif ($pn -match '^(BL|CP|CT)\d+G(\d{2})C') { $pr = [int]$matches[2] * 100 }   # 크루셜: BL16G32C16U4B → 3200, CP16G56C46U5 → 5600
     elseif ($pn -match '(\d{4})HC\d{2}') { $pr = [int]$matches[1] }                  # 팀그룹: TLZGD416G3200HC16F01 → 3200
-    if ($pr -ge 1600 -and $pr -le 10000 -and $pr -gt $rated) { $rated = $pr }
+    if ($pr -ge 1600 -and $pr -le 10000 -and $pr -gt $xmpRated) { $xmpRated = $pr }
   }
-  if ($rated -gt 0) { $result.ramRated = $rated }
+  # 제품 번호 속도가 표준 최대 속도보다 낮으면 XMP 정격이 아님(번호를 잘못 읽은 경우)
+  if ($xmpRated -gt 0 -and $xmpRated -lt $jedecMax) { $xmpRated = 0 }
+  $rated = [math]::Max($xmpRated, $jedecMax)
+  if ($rated -gt 0) { $result.ramRated = $rated; if ($xmpRated -gt 0) { $result.ramRatedSrc = 'pn' } else { $result.ramRatedSrc = 'spd' } }
   if ($result.ramSpeed -and $rated -gt 0) {
     $cfgSp = [int]$result.ramSpeed
     # 일부 PC는 동작 속도를 절반(MHz)으로 보고함
     # DDR4-3200을 1600, DDR5-6000을 3000처럼 보고하는 보드도 있음: 두 배가 정격과 3% 안쪽이면 절반 보고로 봄(실제로 정격의 절반으로 도는 DDR4·DDR5는 없음)
     if (($cfgSp -lt 1400 -and ($cfgSp * 2) -ge ($rated * 0.97)) -or ($cfgSp -lt ($rated * 0.6) -and [math]::Abs($cfgSp * 2 - $rated) -le ($rated * 0.03))) { $cfgSp = $cfgSp * 2; $result.ramSpeed = $cfgSp }
-    $result.ramXmpOff = ($cfgSp -lt ($rated * 0.97))
+    if ($xmpRated -gt 0) { $result.ramXmpOff = ($cfgSp -lt ($xmpRated * 0.97)) } else { $result.ramXmpOff = $false }
     # 이 칩셋 보드는 BIOS 에 XMP 가 없고 메모리가 기본 속도(2666/2933 등)로 고정됨 → 켤 수 없으니 경고하지 않음
     if ($result.board -match '\b(H310|B360|B365|H370|H410|B460|H470|H510|H610)M?\b') { if ($result.ramXmpOff) { $result.ramXmpLocked = $true }; $result.ramXmpOff = $null }
   }
@@ -661,6 +748,7 @@ if ($pnpOk) { Import-Module PnpDevice -ErrorAction SilentlyContinue }
 $pnpSw = [System.Diagnostics.Stopwatch]::StartNew()
 function DevLabel($pnpId, $fallback) {
   $label = ''
+  if ($script:pf) { [System.Windows.Forms.Application]::DoEvents() }
   if ($pnpId -and $pnpOk -and $pnpSw.ElapsedMilliseconds -lt 5000) {
     try {
       $v = (Get-PnpDeviceProperty -InstanceId $pnpId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction Stop).Data
@@ -808,19 +896,37 @@ $result.tcp = [object[]]$tcp
 $warns = New-Object System.Collections.ArrayList
 $oks = New-Object System.Collections.ArrayList
 try {
-  # 모니터 주사율
+  # 롤·발로란트(뱅가드) 실행 조건(게임이 아예 안 켜지는 문제라 맨 앞에): 윈도우 11 은 보안 부팅·TPM 2.0, 윈도우 10 은 빌드 19041(2004) 이상
+  $sbOff = ($result.os -eq 'win11' -and [string]$result.secureBoot -match '꺼짐')
+  $tpmBad = ($result.os -eq 'win11' -and [string]$result.tpm -match '없음|\b1\.2\b')
+  if ($sbOff) {
+    if ($result.diskless) { [void]$warns.Add('보안 부팅 꺼짐 - 롤·발로란트 실행 안 됨(VAN9003): 노하드는 CSM 을 바로 끄면 네트워크 부팅이 안 될 수 있어 업체에 UEFI·보안 부팅 지원부터 확인') }
+    else { [void]$warns.Add('보안 부팅 꺼짐 - 롤·발로란트 실행 안 됨(VAN9003): BIOS(부팅 때 Del/F2) > Boot 에서 CSM 끄기·Secure Boot 켜기') }
+  }
+  if ($tpmBad) {
+    if ([string]$result.tpm -match '1\.2') { [void]$warns.Add('TPM 1.2 - 롤·발로란트는 TPM 2.0 필요(VAN9001): BIOS 에서 펌웨어 TPM(인텔 PTT·AMD fTPM)으로') }
+    else { [void]$warns.Add('TPM 2.0 없음·꺼짐 - 롤·발로란트 실행 안 됨(VAN9001): BIOS 에서 인텔은 PTT, AMD 는 fTPM 켜기') }
+  }
+  if ($result.os -eq 'win11' -and -not $sbOff -and -not $tpmBad -and $result.secureBoot -eq '켜짐' -and [string]$result.tpm -match '2\.0') { [void]$oks.Add('보안 부팅 켜짐 · TPM 2.0 (롤·발로란트 실행 조건 충족)') }
+  if ($result.osBuild -and $result.osBuild -lt 19041) { [void]$warns.Add(("윈도우 빌드 {0} - 롤·발로란트 실행 안 됨(VAN 9004): 윈도우 업데이트로 22H2 이상으로" -f $result.osBuild)) }
+  if ($result.os -eq 'win10-32') { [void]$warns.Add('32비트 윈도우 - 인기 게임은 모두 64비트 전용이라 64비트 윈도우를 새로 설치해야 해요') }
+  # 모니터 주사율 (웹 앱과 같은 기준: 60Hz 인데 더 높게 되거나, 60Hz 넘게 쓰는데 최대보다 10Hz 이상 낮게 설정)
+  function HzLow($cur, $mx) { return ($cur -gt 1 -and $mx -and (($cur -le 61 -and $mx -gt 61) -or ($cur -gt 61 -and $mx -ge ($cur + 10)))) }
   $hzChecked = $false
+  # 내장 그래픽 단자에 꽂혔으면 그것부터(주사율도 그 때문에 묶였을 수 있어 주 모니터 주사율 판정은 뺌)
+  if ($result.monitorOnIgpu) { [void]$warns.Add('모니터가 메인보드(내장 그래픽) 단자에 연결됨 - 그래픽카드 단자로 옮기기(게임이 내장 그래픽으로 돌아 프레임이 크게 떨어지고, 주사율이 60Hz로 묶일 수 있음)'); $hzChecked = $true }
   foreach ($d in $displays) {
+    if ($result.monitorOnIgpu -and $d.primary) { continue }
     $nmTxt = $d.name; if (-not $nmTxt) { $nmTxt = '모니터' }
-    if ($d.maxHz -and $d.maxHz -ge 100 -and $d.hz -gt 1 -and $d.hz -lt ($d.maxHz - 5)) {
-      [void]$warns.Add(("{0}: {1}Hz로 설정됨 (최대 {2}Hz 가능) - 디스플레이 설정 > 고급 디스플레이에서 변경" -f $nmTxt, $d.hz, $d.maxHz)); $hzChecked = $true
+    if (HzLow $d.hz $d.maxHz) {
+      [void]$warns.Add(("{0}: {1}Hz로 설정됨 (최대 {2}Hz 가능) - 디스플레이 설정 > 고급 디스플레이에서 변경, 목록에 없으면 DP 케이블·그래픽카드 단자 확인" -f $nmTxt, $d.hz, $d.maxHz)); $hzChecked = $true
     } elseif ($d.hz -gt 1) {
-      [void]$oks.Add(("{0}: {1}Hz" -f $nmTxt, $d.hz)); $hzChecked = $true
+      $t60 = ''; if ($d.hz -le 61) { $t60 = ' (60Hz 모니터 - FPS 게임 좌석은 144Hz 이상 권장)' }
+      [void]$oks.Add(("{0}: {1}Hz{2}" -f $nmTxt, $d.hz, $t60)); $hzChecked = $true
     }
   }
   if (-not $hzChecked -and $result.hz) {
-    if ($result.monitorOnIgpu) { [void]$warns.Add('모니터가 메인보드(내장 그래픽) 단자에 연결됨 - 그래픽카드 단자로 옮기기(게임이 내장 그래픽으로 돌고 주사율이 60Hz로 묶일 수 있음)') }
-    if ($result.monitorMaxHz -and $result.monitorMaxHz -ge 100 -and $result.hz -lt ($result.monitorMaxHz - 5)) { [void]$warns.Add(("모니터 {0}Hz로 설정됨 (최대 {1}Hz 가능)" -f $result.hz, $result.monitorMaxHz)) }
+    if (HzLow $result.hz $result.monitorMaxHz) { [void]$warns.Add(("모니터 {0}Hz로 설정됨 (최대 {1}Hz 가능) - 디스플레이 설정 > 고급 디스플레이에서 변경" -f $result.hz, $result.monitorMaxHz)) }
     else { [void]$oks.Add(("모니터 {0}Hz" -f $result.hz)) }
   }
   # 전원 관리
@@ -834,6 +940,7 @@ try {
   }
   # XMP
   if ($result.ramXmpOff -eq $true) { [void]$warns.Add(("메모리가 정격보다 느리게 동작 ({0} / 정격 {1}MT/s) - BIOS에서 XMP/EXPO 켜기 확인" -f $result.ramSpeed, $result.ramRated)) }
+  elseif ($result.ramXmpOff -eq $false -and $result.ramRatedSrc -eq 'spd' -and $result.ramRated -and $result.ramSpeed -lt ($result.ramRated * 0.97)) { [void]$oks.Add(("메모리 {0}MT/s (램은 {1}까지 지원) - XMP 없는 일반 램이 CPU 규격 속도로 동작, 정상(원하면 BIOS에서 수동 설정)" -f $result.ramSpeed, $result.ramRated)) }
   elseif ($result.ramXmpOff -eq $false) { [void]$oks.Add(("메모리 속도 정상 ({0}MT/s)" -f $result.ramSpeed)) }
   elseif ($result.ramXmpLocked) { [void]$oks.Add(("메모리 {0}MT/s - 이 보드 칩셋은 메모리 오버클럭(XMP)을 지원하지 않아 기본 속도로 동작(정상)" -f $result.ramSpeed)) }
   # 재부팅 대기
@@ -883,6 +990,7 @@ try {
   # 게이트웨이
   $gwp = $null
   foreach ($pp in $pings) { if ($pp.isGateway) { $gwp = $pp; break } }
+  $gwFine = ($gwp -and $gwp.recv -gt 0 -and $gwp.loss -lt 10 -and $gwp.med -le 3)
   if (-not $gateway) { [void]$warns.Add('게이트웨이(공유기/스위치)를 찾지 못함 - 랜선·네트워크 설정 확인') }
   elseif ($gwp) {
     if ($gwp.recv -eq 0) { [void]$warns.Add('게이트웨이 핑 응답 없음 (장비가 핑을 막았거나 연결 문제)') }
@@ -890,6 +998,28 @@ try {
     elseif ($gwp.loss -ge 10 -or $gwp.med -gt 3) { [void]$warns.Add(("게이트웨이 핑 불안정 (중간값 {0}ms, 손실 {1}%) - 랜선·스위치 점검" -f $gwp.med, $gwp.loss)) }
     elseif ($gwp.loss -gt 0 -or $gwp.avg -gt 3) { [void]$oks.Add(("게이트웨이 핑 대체로 정상 (중간값 {0}ms, 최대 {1}ms, 손실 {2}%) - 가끔 튐은 공유기 특성일 수 있음" -f $gwp.med, $gwp.max, $gwp.loss)) }
     else { [void]$oks.Add(("게이트웨이 핑 정상 ({0}ms)" -f $gwp.avg)) }
+  }
+  # 외부 인터넷: 핑이 모두 막혔어도 게임사 서버 접속(TCP)이 되면 방화벽이 핑만 막은 것
+  $extAll = @($pings | Where-Object { -not $_.isGateway })
+  $extOk = @($extAll | Where-Object { $_.recv -gt 0 -and $null -ne $_.avg })
+  if ($extAll.Count -and -not $extOk.Count) {
+    if (@($tcp | Where-Object { $_.ok }).Count) { [void]$oks.Add('외부 핑은 모두 막힘 - 게임사 서버 접속은 정상(매장 방화벽·공유기가 핑만 막은 경우, 게임엔 보통 문제없음)') }
+    elseif ($gwFine) { [void]$warns.Add('외부 인터넷 응답 없음(매장 안 게이트웨이는 정상) - 공유기 바깥(통신사 회선) 문제일 수 있어요: 공유기·모뎀 WAN 표시등, 통신사 장애 확인') }
+    else { [void]$warns.Add('외부 인터넷 응답 없음 - 랜선·공유기·모뎀 전원과 연결 확인') }
+  } elseif ($extOk.Count) {
+    $ea = @($extOk | ForEach-Object { [double]$_.avg } | Sort-Object); $em = $ea[[int][math]::Floor($ea.Count / 2)]
+    if ($ea.Count % 2 -eq 0) { $em = ($ea[$ea.Count / 2 - 1] + $ea[$ea.Count / 2]) / 2 }
+    if ($gwFine -and $em -gt 40) { [void]$warns.Add(("외부 핑이 높음 (중간값 {0}ms) - 매장 안은 정상, 통신사에 회선 상태 문의" -f [math]::Round($em))) }
+    else { [void]$oks.Add(("외부 핑 {0}ms (중간값)" -f [math]::Round($em))) }
+  }
+  # 랜: 와이파이, 1Gbps 아닌 유선 연결(랜선 8가닥 중 4가닥만 연결 등)
+  if ($result.adapter) {
+    if ([string]$result.adapter -match '무선|Wi-?Fi|Wireless|WLAN|802\.11') { [void]$warns.Add('와이파이로 연결됨 - 게임용 좌석은 유선 랜 권장') }
+    elseif ([string]$result.adapter -match '(\d+)\s*Mbps') {
+      $lk = [int]$matches[1]
+      if ($lk -gt 0 -and $lk -lt 1000) { [void]$warns.Add(("랜 연결 속도 {0}Mbps - 1Gbps 가 아니에요: 랜선(8가닥 모두 연결된 Cat5e 이상)·허브 포트 확인" -f $lk)) }
+      elseif ($lk -ge 1000) { [void]$oks.Add(("유선 랜 {0}Mbps" -f $lk)) }
+    }
   }
 } catch {}
 $result.warns = [object[]]@($warns)
@@ -900,7 +1030,9 @@ $code = 'PCBANG1:' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetB
 $copied = $false
 try { Set-Clipboard -Value $code -ErrorAction Stop; $copied = $true } catch { $code | clip.exe; $copied = ($LASTEXITCODE -eq 0) }
 # 공유 폴더에서 실행하면 모든 좌석이 같은 파일을 덮어쓰므로 바탕화면에 저장
-$base2 = $base; if ($base2 -like '\\*') { $base2 = [Environment]::GetFolderPath('Desktop') }
+$base2 = $base; $onNet = $base2 -like '\\*'
+if (-not $onNet) { try { $onNet = (New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($base2))).DriveType -eq 'Network' } catch {} }
+if ($onNet) { $base2 = [Environment]::GetFolderPath('Desktop') }
 $outFile = Join-Path $base2 'pc-check-result.txt'; $saved = $false
 try { $code | Out-File -FilePath $outFile -Encoding ascii -ErrorAction Stop; $saved = $true } catch {
   $outFile = Join-Path ([Environment]::GetFolderPath('Desktop')) 'pc-check-result.txt'
@@ -915,6 +1047,7 @@ if ($Share) {
     if (-not $tag) { $tag = 'unknown' }
     $fname = 'seat-' + $tag + '.txt'
     $writer = 'param($dir, $name, $text) try { if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null }; $p = Join-Path $dir $name; [System.IO.File]::WriteAllText($p, $text, (New-Object System.Text.UTF8Encoding($false))); $p } catch { ''ERR:'' + $_.Exception.Message }'
+    Say ("      공유 폴더에 저장 중: {0}" -f $Share)
     $shareMsg = InvokeTimed $writer @($Share, $fname, ($code + "`r`n")) 8000
   } catch { $shareMsg = 'ERR:' + $_.Exception.Message }
 }
@@ -947,12 +1080,24 @@ if ($gui) {
   $notes = @()
   if ($copied) { $notes += '결과 코드를 클립보드에 복사했어요. 웹 앱 [내 사양] 탭 → 결과 붙여넣기 칸에 Ctrl+V 하세요.' } else { $notes += '클립보드 복사 실패: [결과 코드 복사]를 다시 누르거나 결과 파일을 여세요.' }
   if ($saved) { $notes += ('파일: {0}' -f $outFile) }
-  if ($Share) { if ($shareMsg -and -not ([string]$shareMsg).StartsWith('ERR:')) { $notes += ('공유 폴더에도 저장: {0}' -f $shareMsg) } else { $notes += ('공유 폴더 저장 실패 ({0})' -f $Share) } }
+  if ($Share) {
+    if ($shareMsg -and -not ([string]$shareMsg).StartsWith('ERR:')) { $notes += ('공유 폴더에도 저장: {0}' -f $shareMsg) }
+    else {
+      $why = (([string]$shareMsg -replace '^ERR:', '') -replace '\s+', ' ').Trim()
+      $nt0 = ('공유 폴더 저장 실패 ({0})' -f $Share); if ($why) { $nt0 += (': ' + $why) }
+      $notes += $nt0
+      # 윈도우 11 24H2 는 암호 없는(게스트) 공유 폴더 접속을 막고 SMB 서명을 요구함
+      if ($why -match '게스트|guest|서명|signing|signature') { $notes += '윈도우 11 24H2 는 암호 없는(게스트) 공유 폴더를 막아요 - 공유 폴더에 계정·암호를 쓰거나 서버의 SMB 설정을 확인하세요.' }
+      elseif ($why -match '시간 초과') { $notes += '공유 폴더 PC(카운터·NAS)가 꺼져 있거나 네트워크가 막혀 있어요.' }
+      elseif ($why -match '액세스|거부|access|denied|권한') { $notes += '공유 폴더에 쓰기 권한(Everyone 쓰기 또는 계정)을 확인하세요.' }
+    }
+  }
   $rf = $null; if ($saved) { $rf = $outFile }
-  try { ShowResult @($warns) @($oks) $notes $code $rf } catch { $gui = $false; ShowConsole; Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
+  try { ShowResult @($warns) @($oks) $notes $code $rf } catch { $gui = $false; NeedConsole; Say ('결과 창을 열지 못했어요: {0}' -f $_.Exception.Message) Yellow }
 }
 # bat 으로 콘솔 모드 실행이면 결과를 읽을 수 있게 기다림(bat 은 더 이상 pause 하지 않음)
-if (-not $gui -and $env:PCB_BAT) { ShowConsole; try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} }
+# (콘솔을 보여 줄 수 없으면 보이지 않는 창에서 기다리지 않음)
+if (-not $gui -and $env:PCB_BAT) { if ((ShowConsole) -or -not $env:PCB_HIDE) { try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} } }
 # 응답 없는 공유 폴더 작업이 남아 있으면 창이 닫히지 않을 수 있어 바로 종료
 if ($timedOutJobs) { [Environment]::Exit(0) }
 exit 0

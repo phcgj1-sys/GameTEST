@@ -5,8 +5,9 @@ param([int]$Seconds = 20, [string[]]$Only = @(), [string]$CodesOut = '')
 $ErrorActionPreference = 'Stop'
 if (-not ($IsLinux -or $IsMacOS)) { 'skip 모의 실행(리눅스·맥 pwsh 전용)'; exit 0 }
 if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) { 'skip 모의 실행(python3 없음)'; exit 0 }
-# -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 방식과 결과가 똑같아야 함)
-$all = @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'basic-ps', 'copyvsync-ps', 'pause-ps', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd')
+# -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 이 안 되는 PC 의 경로. 두 계산이 똑같은지는 check-pmcalc.ps1 이 같은 CSV 로 봄)
+# pmcalc: C#·PowerShell 계산 비교(check-pmcalc.ps1)
+$all = @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'dup', 'basic-ps', 'pause-ps', 'longfreeze-ps', 'pmcalc', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd', 'pc-laptop')
 # -File 로 부르면 'basic,pause' 가 한 문자열로 와서 쉼표로 나눔. 모르는 이름은 알려 줌(조용히 건너뛰지 않게)
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $bad = @($Only | Where-Object { $all -notcontains $_ }); if ($bad.Count) { Write-Output ('  FAIL 모르는 시나리오: ' + ($bad -join ', ') + ' (가능: ' + ($all -join ', ') + ')'); exit 1 }
@@ -19,6 +20,7 @@ $runs = foreach ($s in $scen) {
   $psi = New-Object Diagnostics.ProcessStartInfo $pw
   $runArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'run-sim.ps1'), '-Scenario', $s, '-Seconds', $Seconds, '-Out', $o)
   if ($s -like 'pc-*') { $runArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'run-pccheck.ps1'), '-Scenario', ($s -replace '^pc-', ''), '-Out', $o) }
+  if ($s -eq 'pmcalc') { $runArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'check-pmcalc.ps1')) }
   foreach ($a in $runArgs) { $psi.ArgumentList.Add([string]$a) }
   $psi.Environment['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
   $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -40,6 +42,14 @@ function HasVerdict($j, [string]$pat) { @($j.verdicts | Where-Object { $_ -match
 function Between($v, $lo, $hi) { $null -ne $v -and [double]$v -ge $lo -and [double]$v -le $hi }
 
 foreach ($r in $runs) {
+  if ($r.s -eq 'pmcalc') {
+    # 계산 비교는 자기 출력([계산 비교: …] / ok / FAIL)을 그대로 보여 줌
+    $txt = ($r.so.Result + $r.se.Result).Trim()
+    if ($txt -match '^skip') { Write-Output $txt; continue }
+    $txt -split "`r?`n" | Where-Object { $_ -notmatch '^계산 비교 (모두 통과|\d+개 실패)' } | ForEach-Object { Write-Output $_; if ($_ -match '^\s*FAIL') { $script:fail++ } }
+    if ($r.p.ExitCode -ne 0 -and $txt -notmatch 'FAIL') { Write-Output ('[계산 비교]'); Expect $false ('계산 비교 실행 실패: ' + $txt.Substring(0, [math]::Min(400, $txt.Length))) }
+    continue
+  }
   Write-Output ('[{0}]' -f $r.s)
   if (-not (Test-Path $r.out)) {
     Expect $false ('결과 없음 (시간 초과 또는 오류) ' + ($r.so.Result + $r.se.Result).Trim().Substring(0, [math]::Min(400, ($r.so.Result + $r.se.Result).Trim().Length)))
@@ -48,6 +58,11 @@ foreach ($r in $runs) {
   $x = Get-Content -Raw $r.out | ConvertFrom-Json
   $j = $x.json
   Expect ($x.exit -eq 0) ('종료 코드 0 (실제 {0}, {1}초)' -f $x.exit, $x.secs)
+  if ($r.s -eq 'dup') {
+    Expect (-not $x.resultFile -and $x.console -match '이미 실행 중') '이미 실행 중이면 바로 끝남(측정·결과 파일 없음)'
+    Expect (-not @($x.calls).Count) ('측정 도구를 띄우지 않음 (실제 {0}개)' -f @($x.calls).Count)
+    continue
+  }
   if ($r.s -like 'pc-*') {
     $j = $x.json
     Expect ($x.resultFile -and $j) '결과 파일(pc-check-result.txt)·결과 코드'
@@ -57,8 +72,13 @@ foreach ($r in $runs) {
     Expect ($j.v -eq 2 -and $j.seat -eq 7 -and $j.computer -eq 'PC-007') '버전·좌석(컴퓨터 이름 PC-007 → 7번)'
     Expect (@($j.pings).Count -eq 6 -and @($j.tcp).Count -eq 7) ('핑 6곳·TCP 7곳 (실제 {0}·{1})' -f @($j.pings).Count, @($j.tcp).Count)
     $cf = @($j.pings | Where-Object { $_.host -eq '1.1.1.1' })[0]; Expect ($cf.recv -eq 0 -and $cf.sent -eq 5 -and $cf.loss -eq 100) '응답 없는 핑 대상은 5번만 보내고 손실 100%'
-    $rb = @($j.tcp | Where-Object { $_.host -eq 'www.roblox.com' })[0]; Expect ($rb.ok -eq $false -and @($j.tcp | Where-Object { $_.ok }).Count -eq 6) 'TCP: 이름 못 푼 서버만 실패'
+    $rb = @($j.tcp | Where-Object { $_.host -eq 'www.roblox.com' })[0]
+    if ($r.s -eq 'pc-amd') { Expect (-not @($j.tcp | Where-Object { $_.ok }).Count) 'TCP: 인터넷이 끊겨 모두 실패' }
+    else { Expect ($rb.ok -eq $false -and @($j.tcp | Where-Object { $_.ok }).Count -eq 6) 'TCP: 이름 못 푼 서버만 실패' }
     $ws = @($j.warns)
+    function W1([string]$pat) { Expect (@($ws | Where-Object { $_ -match $pat }).Count -eq 1) ('손볼 곳: ' + $pat) }
+    function W0([string]$pat) { Expect (-not @($ws | Where-Object { $_ -match $pat }).Count) ('손볼 곳에 없음: ' + $pat) }
+    function OkLine([string]$pat) { Expect ($x.console -match ('○ .*' + $pat)) ('정상 표시: ' + $pat) }
     switch ($r.s) {
       'pc-basic' {
         Expect ($j.cpu -eq 'Intel(R) Core(TM) i5-14400F' -and $j.cores -eq 10 -and $j.threads -eq 16 -and $j.board -match 'B760') 'CPU·메인보드'
@@ -68,21 +88,42 @@ foreach ($r in $runs) {
         Expect ($j.power -eq '균형 조정' -and $j.secureBoot -eq '켜짐' -and $j.tpm -match '2\.0' -and $j.rebootPending -eq $true -and $j.mouseAccel -eq $true) '전원·보안 부팅·TPM·재부팅 대기·마우스 가속'
         Expect (@($j.mice) -contains 'Logitech G102 LIGHTSYNC Gaming Mouse') ('마우스 이름(제조사+장치 설명) (실제 {0})' -f (@($j.mice) -join ','))
         $tp = @($j.topProcs)
-        Expect ($tp[0].name -eq 'xmrig' -and (Between $tp[0].pct 30 41) -and -not @($tp | Where-Object { $_.name -in @('pwsh', 'Idle', 'notepad', 'svchost') }).Count) ('CPU 많이 쓰는 프로그램: 2초 사이 차이, 자기 자신·Idle·PID 재사용 빼기 (실제 {0})' -f (($tp | ForEach-Object { '{0} {1}%' -f $_.name, $_.pct }) -join ', '))
-        foreach ($pat in @('60Hz로 설정됨', '고성능으로', 'XMP', '재부팅 대기', '여유 공간', '드라이버가 오래됨', 'PL1', '포인터 정밀도', 'CPU를 많이 씀: xmrig')) { Expect (@($ws | Where-Object { $_ -match $pat }).Count -eq 1) ('손볼 곳: ' + $pat) }
+        Expect ($tp[0].name -eq 'xmrig' -and (Between $tp[0].pct 30 41) -and -not @($tp | Where-Object { $_.name -in @('pwsh', 'Idle', '_Total', 'notepad', 'svchost') }).Count) ('CPU 많이 쓰는 프로그램: 2초 사이 차이, 자기 자신·Idle·PID 재사용 빼기 (실제 {0})' -f (($tp | ForEach-Object { '{0} {1}%' -f $_.name, $_.pct }) -join ', '))
+        $mm = @($tp | Where-Object { $_.name -eq 'MsMpEng' })[0]; $ch = @($tp | Where-Object { $_.name -eq 'chrome' })[0]
+        Expect ((Between $mm.pct 5.9 6.1) -and (Between $ch.pct 1.9 2.1)) ('성능 카운터로: 서비스(MsMpEng 6%)도 보이고 같은 이름(chrome·chrome#1)은 합침 (실제 MsMpEng {0}%, chrome {1}%)' -f $mm.pct, $ch.pct)
+        foreach ($pat in @('60Hz로 설정됨', '고성능으로', 'XMP', '재부팅 대기', '여유 공간', '드라이버가 오래됨', 'PL1', '포인터 정밀도', 'CPU를 많이 씀: xmrig')) { W1 $pat }
+        Expect ($ws.Count -eq 9) ('손볼 곳은 위 9개뿐 (실제 {0}개: {1})' -f $ws.Count, ($ws -join ' / '))
+        Expect ($j.ramRatedSrc -eq 'pn') 'XMP 정격은 제품 번호(F4-3200)에서'
+        foreach ($pat in @('보안 부팅 켜짐 · TPM 2\.0', '외부 핑 \d+ms', '유선 랜 1000Mbps')) { OkLine $pat }
       }
       'pc-good' {
         Expect ($ws.Count -eq 0 -and $x.console -match '특별히 손볼 곳이 없어요') ('손볼 곳 없음 (실제 {0})' -f ($ws -join ' / '))
         Expect ($j.ramXmpOff -eq $false -and $j.ramSpeed -eq 6000 -and $j.power -eq '고성능') 'XMP 켜짐·고성능(영문 윈도우 이름도)'
+        Expect (@($j.topProcs)[0].name -eq 'chrome') ('성능 카운터를 못 쓰면 Get-Process 로 (실제 {0})' -f @($j.topProcs)[0].name)
       }
       'pc-diskless' {
         Expect ($j.diskless -eq $true -and $j.disklessWhy -match 'iSCSI') ('노하드 추정 (실제 {0})' -f $j.disklessWhy)
         Expect (-not @($ws | Where-Object { $_ -match '여유 공간|재부팅' }).Count) '노하드는 디스크 여유·재부팅 대기를 손볼 곳에 넣지 않음(서버 이미지 쪽, 웹 앱과 같게)'
+        Expect ($j.monitorOnIgpu -eq $true) '모니터가 내장 그래픽(메인보드) 단자에 연결됨 판정'
+        W1 '메인보드\(내장 그래픽\) 단자'; W0 '60Hz로 설정됨'
+        W1 '보안 부팅 꺼짐 .*UEFI'; W1 'TPM 2\.0 없음'
+        OkLine '외부 핑은 모두 막힘 - 게임사 서버 접속은 정상'
       }
       'pc-amd' {
         Expect ($null -eq $j.gpuLive -and $j.gpus[0].name -eq 'AMD Radeon RX 7600') 'AMD: nvidia-smi 없음'
         $gw = @($j.pings | Where-Object { $_.isGateway })[0]; Expect ($gw.loss -eq 25 -and @($ws | Where-Object { $_ -match '게이트웨이 핑 불안정' }).Count -eq 1) ('게이트웨이 손실 25% 판정 (실제 {0}%)' -f $gw.loss)
         Expect ($j.secureBoot -eq '확인 불가') '보안 부팅 값을 못 읽으면 확인 불가'
+        Expect ($j.gpus[0].vram -eq 8) ('VRAM: 같은 이름 키가 2개여도 이 장치 자신의 키(8GB) (실제 {0})' -f $j.gpus[0].vram)
+        Expect ($j.ramSpeed -eq 4800 -and $j.ramRated -eq 5600 -and $j.ramRatedSrc -eq 'spd' -and $j.ramXmpOff -eq $false) ('XMP 없는 DDR5-5600 이 4800 으로: XMP 꺼짐 아님 (실제 {0}/{1} {2} {3})' -f $j.ramSpeed, $j.ramRated, $j.ramRatedSrc, $j.ramXmpOff)
+        W0 'XMP'; OkLine '램은 5600까지 지원'
+        W1 '윈도우 빌드 18363'; W0 '보안 부팅|TPM'
+        W1 '외부 인터넷 응답 없음'; W1 '랜 연결 속도 100Mbps'
+      }
+      'pc-laptop' {
+        Expect ($j.monitorOnIgpu -eq $false -and $j.displays[0].internal -eq $true) '노트북 내장 화면: 내장 그래픽 연결이 정상(경고 없음)'
+        W1 '와이파이로 연결됨'
+        Expect ($ws.Count -eq 1) ('손볼 곳은 와이파이뿐 (실제 {0}개: {1})' -f $ws.Count, ($ws -join ' / '))
+        OkLine '램은 5600까지 지원'
       }
     }
     continue
@@ -93,14 +134,25 @@ foreach ($r in $runs) {
   Expect ($j.kind -eq 'game' -and $j.seat -eq 7 -and $j.durationS -eq $Seconds) '종류·좌석·측정 시간'
   Expect (@($j.tl.cpu).Count -eq $Seconds) ('CPU 시간축 {0}칸 (실제 {1})' -f $Seconds, @($j.tl.cpu).Count)
   Expect ($x.console -notmatch 'Exception|오류가 발생|is not recognized') '콘솔에 예외 없음'
+  Expect (-not @($x.procsLeft).Count) ('끝난 뒤 측정 도구가 남지 않음' + $(if (@($x.procsLeft).Count) { ': ' + (@($x.procsLeft) -join ', ') } else { '' }))
+  Expect (-not @($x.tmpLeft).Count) ('임시 파일 정리' + $(if (@($x.tmpLeft).Count) { ': ' + (@($x.tmpLeft) -join ', ') } else { '' }))
   $base = $r.s -replace '-ps$', ''
-  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'nonv')
+  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'nonv')
+  # PresentMon 실행 방식: 새 버전은 표준 출력(측정 중에도 읽힘)+QPC 시각, 옛 버전(legacy)은 결과 파일. 둘 다 이 콘솔에서 창 없이(보안 경고 창 없음)
+  $pmc = @($x.calls | Where-Object { $_.file -like 'PresentMon*' })
+  if ($base -in @('noadmin', 'nopm')) { Expect (-not $pmc.Count) 'PresentMon 실행 안 함' }
+  elseif ($base -eq 'pmexit') { Expect ($pmc.Count -eq 1 -and $pmc[0].args -match '-output_file') ('도움말이 안 나오는 PresentMon 은 결과 파일 방식 (실제 {0})' -f $pmc[0].args) }
+  elseif ($base -eq 'legacy') { Expect ($pmc.Count -eq 1 -and $pmc[0].args -match '-output_file' -and $pmc[0].args -notmatch 'output_stdout|qpc_time' -and $pmc[0].nnw) ('옛 PresentMon: 결과 파일 방식 (실제 {0})' -f $pmc[0].args) }
+  elseif ($base -ne 'pmfail') { Expect ($pmc.Count -eq 1 -and $pmc[0].args -match '^-output_stdout -qpc_time ' -and $pmc[0].args -match '-session_name pcbang_game' -and $pmc[0].nnw -and $pmc[0].out -and $pmc[0].err) ('PresentMon: 표준 출력·QPC 시각·전용 세션·창 없이 (실제 {0})' -f $pmc[0].args) }
   if ($hasFps) {
     Expect ($null -ne $j.fps) 'FPS 측정됨'
-    Expect (Between @($j.tl.fps).Count ($Seconds - 2) ($Seconds + 1)) ('FPS 시간축 {0}±2칸 (실제 {1})' -f $Seconds, @($j.tl.fps).Count)
+    if ($base -eq 'legacy') { Expect (Between @($j.tl.fps).Count ($Seconds - 2) ($Seconds + 1)) ('FPS 시간축 {0}±2칸 (실제 {1})' -f $Seconds, @($j.tl.fps).Count) }
+    else { Expect (@($j.tl.fps).Count -eq $Seconds -and @($j.tl.ftMax).Count -eq $Seconds) ('FPS 시간축이 측정 시간과 딱 맞음 {0}칸 (실제 {1})' -f $Seconds, @($j.tl.fps).Count) }
     Expect ($j.app -eq 'TslGame.exe') ('게임 이름 TslGame.exe (실제 {0})' -f $j.app)
     Expect ($j.ping.gsHost -eq '203.0.113.10') '게임 서버 연결 찾음'
-    Expect ($x.fast -eq ($base -eq $r.s)) ('계산 방식: {0}' -f $(if ($x.fast) { 'C#' } else { 'PowerShell' }))
+    Expect ($j.pmCalc -eq $(if ($base -eq $r.s) { 'cs' } else { 'ps' })) ('계산 방식: {0}' -f $j.pmCalc)
+    Expect ($j.pmMode -eq $(if ($base -eq 'legacy') { 'file' } else { 'live' })) ('PresentMon 방식 기록: {0}' -f $j.pmMode)
+    if ($base -ne 'legacy') { Expect ($x.console -match '\| FPS\s+[1-9]\d* \|') '측정 중 실시간 FPS 표시' }
   } else {
     Expect ($null -eq $j.fps) 'FPS 없음'
     if ($base -ne 'pmexit') { Expect ($j.pmUsed -eq $false) 'PresentMon 사용 안 함 표시' }
@@ -140,6 +192,21 @@ foreach ($r in $runs) {
       Expect ($j.fps.stutters -ge 1 -and $j.fps.maxms -ge 1400) '1.5초 프레임은 끊김·최대 프레임 시간에 들어감'
       Expect (HasVerdict $j '1초 넘게 멈춘') '판정: 화면 멈춤'
     }
+    'longfreeze' {
+      Expect ($j.fps.freezeN -eq 1 -and (Between $j.fps.freezeMaxMs 5900 6100)) ('줄 없이 6초 건너뛴 멈춤을 찾음 1번 (실제 {0}번, {1}ms)' -f $j.fps.freezeN, $j.fps.freezeMaxMs)
+      Expect (Between $j.fps.pauseS 5.9 6.1) ('FPS 계산에서 뺀 공백 6초 (실제 {0})' -f $j.fps.pauseS)
+      Expect (Between $j.fps.avg 135 146) ('공백을 뺀 평균 fps (실제 {0})' -f $j.fps.avg)
+      Expect (@($j.tl.fps | Where-Object { $_ -eq 0 }).Count -ge 5) '그래프에 멈춘 초는 0fps'
+      Expect (HasVerdict $j '1초 넘게 멈춘') '판정: 화면 멈춤'
+    }
+    'capped' {
+      Expect ($j.fps.capFps -eq 117 -and (Between $j.fps.avg 116 118)) ('프레임 시간이 일정 → FPS 제한 117 (실제 {0}, 평균 {1})' -f $j.fps.capFps, $j.fps.avg)
+      Expect ($j.bottleneck -match '^프레임 제한 117') ('병목: CPU 가 아니라 프레임 제한 (실제 {0})' -f $j.bottleneck)
+      Expect (HasVerdict $j 'FPS가 117에 묶여') '판정: FPS 제한'
+    }
+    'legacy' {
+      Expect ((Between $j.fps.avg 135 146) -and $j.fps.stutters -eq 3) ('옛 PresentMon 도 평균·끊김 (실제 {0}, {1})' -f $j.fps.avg, $j.fps.stutters)
+    }
     'away' {
       Expect (Between $j.awayS 5 7) ('게임 창이 뒤에 있던 시간 6초 (실제 {0})' -f $j.awayS)
       Expect (HasVerdict $j 'Alt\+Tab') '판정: 게임 창이 맨 앞에 없었음'
@@ -162,17 +229,6 @@ if ($CodesOut) {
   $codes = [ordered]@{}
   foreach ($r in $runs) { if (Test-Path $r.out) { $c = (Get-Content -Raw $r.out | ConvertFrom-Json).code; if ($c) { $codes[$r.s] = $c } } }
   [IO.File]::WriteAllText($CodesOut, ($codes | ConvertTo-Json -Compress))
-}
-# C# 방식과 PowerShell 방식의 결과가 똑같은지(프레임에서 나온 값 전부)
-foreach ($r in @($runs | Where-Object { $_.s -match '-ps$' })) {
-  $b = $r.s -replace '-ps$', ''
-  $pa = Join-Path $tmp ($b + '.json'); $pb = $r.out
-  if (-not (Test-Path $pa) -or -not (Test-Path $pb)) { continue }
-  $ja = (Get-Content -Raw $pa | ConvertFrom-Json).json; $jb = (Get-Content -Raw $pb | ConvertFrom-Json).json
-  $pick = { param($j) [ordered]@{ fps = $j.fps; present = $j.present; latency = $j.latency; gpuBusyPct = $j.gpuBusyPct; cpuBusyPct = $j.cpuBusyPct; tlFps = $j.tl.fps; tlFt = $j.tl.ftMax } | ConvertTo-Json -Depth 6 -Compress }
-  $sa = & $pick $ja; $sb = & $pick $jb
-  Write-Output ('[{0} = {1}]' -f $b, $r.s)
-  Expect ($sa -eq $sb) ('C# 계산과 PowerShell 계산 결과가 같음' + $(if ($sa -ne $sb) { ': ' + $sa.Substring(0, [math]::Min(300, $sa.Length)) + ' <> ' + $sb.Substring(0, [math]::Min(300, $sb.Length)) } else { '' }))
 }
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail) { Write-Output ('모의 실행 {0}개 실패' -f $fail); exit 1 }

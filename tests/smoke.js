@@ -378,7 +378,7 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     const pD = await (await browser.newContext()).newPage(); pD.on('pageerror', e => errs.push(e.message));
     await pD.goto(URL + '#game'); await pD.waitForTimeout(200);
     const mk = (seat, cpu, avg) => 'PCBANGG1:' + b64({ v: 1, kind: 'game', seat, time: '2026-12-09 12:0' + seat, app: 'TslGame.exe', cpuName: cpu, gpuName: 'NVIDIA GeForce RTX 4060', resH: 1080, fps: { avg, low1: avg * 0.6 }, cpu: {}, gpu: {}, tl: {} });
-    await pD.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, [mk(1, 'Intel(R) Core(TM) i5-12400F', 180), mk(2, 'Intel(R) Core(TM) i5-12400F', 200), mk(3, 'Intel(R) Core(TM) i5-12400F', 190), mk(4, 'Intel(R) Core(TM) i7-14700F', 260)].join('\n'));
+    await pD.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, [mk(1, 'Intel(R) Core(TM) i5-12400F', 180), mk(2, 'Intel(R) Core(TM) i5-12400F', 205), mk(3, 'Intel(R) Core(TM) i5-12400F', 190), mk(4, 'Intel(R) Core(TM) i7-14700F', 260)].join('\n'));
     await pD.waitForTimeout(250);
     const lk = await pD.evaluate(() => { const P = window.__pcbang; const sp = c => ({ gpu: P.matchGpu('RTX 4060'), cpu: P.matchCpu(c) }); const a = P.fpsLookup('pubg', sp('i5-12400'), '1080'), b2 = P.fpsLookup('pubg', sp('Ryzen 5 5600X'), '1080'), c2 = P.fpsLookup('val', sp('i5-12400'), '1080'); return [a && a.avg, a && a.exact, b2 && b2.n, b2 && b2.exact, c2]; });
     ok(lk[0] === 190 && lk[1] === true && lk[2] === 4 && lk[3] === false && lk[4] === null, '실측 FPS: 같은 그래픽+CPU 중간값 190, CPU 다르면 같은 그래픽 4회, 기록 없으면 없음 (' + lk.join() + ')');
@@ -439,6 +439,143 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     ok(gi.join() === 'lol,val,pubg,ow,sa,fco,rbx,maple,la,lin,,', '게임 인식: 실행 파일 10개 게임 + 리니지W·2M 제외 (' + gi.join() + ')');
   }
 
+  // 표시 방식 'Hardware: Legacy Copy to front buffer'(전체 화면, DWM 안 거침)는 창 모드 경고 아님 · 1% 최저 < 평균 절반은 순간 급락(점검 프로그램과 같은 기준) · 판정 원문 · 프레임 시간이 일정한 FPS 제한(capFps)
+  {
+    const pL = await (await browser.newContext()).newPage(); pL.on('pageerror', e => errs.push(e.message));
+    await pL.goto(URL + '#game'); await pL.waitForTimeout(200);
+    const imp = async c => { await pL.evaluate(x => { document.querySelector('#gtPaste').value = x; document.querySelector('#gtImport').click(); }, c); await pL.waitForTimeout(250); };
+    const g = { v: 1, kind: 'game', seat: 5, time: '2026-12-13 15:01', app: 'TslGame.exe', hz: 144, durationS: 60, fps: { avg: 180, low1: 60, stutters: 2, stutterPerMin: 2 }, present: { mode: 'Hardware: Legacy Copy to front buffer', vsync: false }, cpu: {}, gpu: { utilAvg: 95 }, tl: {}, verdicts: ['1% 최저 60fps가 평균의 절반 미만 - 순간 프레임 급락'] };
+    await imp('PCBANGG1:' + b64(g));
+    const d = await pL.innerText('#gtDetail');
+    ok(/전체 화면/.test(d) && !/창 모드\(복사 방식\)/.test(d) && /1% 최저 60fps가 평균\(180fps\)의 절반 미만/.test(d) && /점검 프로그램 판정 원문 1줄/.test(d), '실전 테스트: 전체 화면 복사(Legacy)는 창 모드 아님·순간 급락 판정·판정 원문');
+    await imp('PCBANGG1:' + b64(Object.assign({}, g, { seat: 6, time: '2026-12-13 15:02', fps: { avg: 117.2, low1: 100, capFps: 117 }, present: null, gpu: { utilAvg: 60 }, gpuBusyPct: 50, verdicts: [] })));
+    ok(/FPS가 117에 묶여 있음 \(모니터 144Hz\)/.test(await pL.innerText('#gtDetail')), '실전 테스트: 목록에 없는 FPS 제한(117)도 프레임 시간이 일정하면 묶임 안내');
+    const cp = await pL.evaluate(() => { const c = window.__pcbang.capOf; return [c({ fps: { avg: 138.4 }, hz: 144, gpu: {} }), c({ fps: { avg: 117, capFps: 117 }, gpuBusyPct: 90, hz: 144, gpu: {} }), c({ fps: { avg: 141 }, hz: 144, gpu: { utilAvg: 95 } }), c({ fps: { avg: 224.5 }, hz: 240, gpu: {} })]; });
+    ok(cp.join() === '138,,,224', 'FPS 제한 판정: 리플렉스 자동 제한 138·GPU Busy 85% 이상이면 그래픽 한계·그래픽 꽉 참·240Hz 자동 제한 224 (' + cp.join() + ')');
+    await pL.context().close();
+  }
+
+  // 결과 코드 사이에 좌석 번호 줄(12번 등)을 적어 붙여 넣어도 모두 읽힘, 점검 프로그램 결과 뒤에 '5번 자리'가 붙어도 적용
+  {
+    const pC = await (await browser.newContext()).newPage(); pC.on('pageerror', e => errs.push(e.message));
+    await pC.goto(URL + '#game'); await pC.waitForTimeout(200);
+    const mk = s => 'PCBANGG1:' + b64({ v: 1, kind: 'game', seat: s, time: '2026-12-13 16:0' + (s - 10), app: 'TslGame.exe', fps: { avg: 150, low1: 100 }, cpu: {}, gpu: {}, tl: {} });
+    await pC.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, ['12번', mk(12), '13번', mk(13), '14번', mk(14), '15번'].join('\n'));
+    await pC.waitForTimeout(300);
+    const n = await pC.$$eval('#gtList [data-gt]', x => x.length), t = await pC.textContent('#toast');
+    await pC.click('[data-tab="spec"]');
+    await pC.fill('#nativeIn', 'PCBANG1:' + b64({ v: 2, time: '2026-12-13 16:10', seat: 5, cpu: 'Intel(R) Core(TM) i5-12400F', gpus: [{ name: 'NVIDIA GeForce RTX 4060', vram: 8 }], ramGB: 16, os: 'win11' }) + '\n5번 자리'); await pC.click('#nativeApply'); await pC.waitForTimeout(150);
+    const m1 = await pC.textContent('#nativeMsg');
+    await pC.fill('#nativeIn', 'PCBANG1:eyJ2Ijoy'); await pC.click('#nativeApply'); await pC.waitForTimeout(150);
+    const m2 = await pC.textContent('#nativeMsg');
+    const dl = await pC.evaluate(() => { const f = window.__pcbang.decodeLoose; return [f('eyJhIjoxfQ==13').a, f('eyJhIjox\nfQ==\n13').a]; });
+    ok(n === 3 && !/실패/.test(t) && /적용/.test(m1) && /잘렸거나/.test(m2) && !/atob|Failed/.test(m2) && dl.join() === '1,1', '결과 코드: 좌석 번호 줄이 섞여도 3개 모두·점검 결과 뒤 글자 무시·잘린 코드는 한국어 안내 (' + n + ', ' + t + ', ' + m2 + ', ' + dl.join() + ')');
+    await pC.context().close();
+  }
+
+  // 매장 현황: 게임마다 최근 테스트의 문제를 모두 보여 줌(나중에 다른 게임을 재도 앞 게임 문제가 남음), 오래된 결과를 나중에 넣어도 최신 테스트 유지, 좌석 줄에는 시간별 그래프를 저장하지 않음
+  {
+    const pS = await (await browser.newContext()).newPage(); pS.on('pageerror', e => errs.push(e.message));
+    await pS.goto(URL + '#log'); await pS.waitForTimeout(200);
+    const mk = (time, app, o) => 'PCBANGG1:' + b64(Object.assign({ v: 1, kind: 'game', seat: 9, computer: 'PC-009', time, app, hz: 144, durationS: 60, fps: { avg: 150, low1: 100, stutterPerMin: 1 }, cpu: {}, gpu: { utilAvg: 97, tempMax: 70 }, ping: {}, tl: { fps: [150, 150], cpu: [40, 40] }, verdicts: ['x'] }, o));
+    const imp = async t => { await pS.evaluate(t => { document.querySelector('#shopPaste').value = t; document.querySelector('#shopImportBtn').click(); }, t); await pS.waitForTimeout(200); };
+    await imp(mk('2026-12-10 10:00', 'TslGame.exe', { gpu: { utilAvg: 97, tempMax: 88, thermalPct: 35 } }));
+    await imp(mk('2026-12-12 10:00', 'League of Legends.exe', {}));
+    await imp(mk('2026-12-01 10:00', 'TslGame.exe', { fps: { avg: 90, low1: 60 }, present: { mode: 'Composed: Copy with GPU GDI', vsync: true } }));
+    const r = await pS.evaluate(() => { const row = window.__pcbang.shopRows().find(x => x.e.key === 'seat:9'); const st = JSON.parse(localStorage.getItem('pcbang_store_v1'))['seat:9']; return { pr: row.pr.map(p => p.id).join(), t: row.pr.map(p => p.t).join(' / '), last: row.game.time, order: st.games.map(g => g.time.slice(5, 10)).join(), lite: st.games.every(g => !('tl' in g) && !('verdicts' in g)) }; });
+    ok(/gt-therm/.test(r.pr) && /gt-hot/.test(r.pr) && !/gt-winmode/.test(r.pr) && r.last === '2026-12-12 10:00' && r.order === '12-01,12-10,12-12' && r.lite, '매장 현황: 게임별 최근 테스트 문제 유지·시각 순서·최신 유지·그래프 안 저장 (' + r.pr + ' | ' + r.last + ' | ' + r.order + ' | ' + r.lite + ')');
+    await pS.context().close();
+  }
+
+  // 실측 FPS: 해상도가 다른 기록뿐이면 '다른 해상도'로 알리고 '낮음' 경고 안 함 · FPS 제한·수직 동기화 기록은 제한 없는 기록이 있으면 빼고, 그것뿐이면 '제한 걸린 기록' · 좌석 보고서는 그 좌석 모니터 기준
+  {
+    const pR = await (await browser.newContext()).newPage(); pR.on('pageerror', e => errs.push(e.message));
+    await pR.goto(URL + '#game'); await pR.waitForTimeout(200);
+    const base = { v: 1, kind: 'game', app: 'TslGame.exe', cpuName: 'Intel(R) Core(TM) i5-12400F', gpuName: 'NVIDIA GeForce RTX 4060', durationS: 60, cpu: {}, gpu: { utilAvg: 97 }, tl: {} };
+    const mk = (seat, o) => 'PCBANGG1:' + b64(Object.assign({}, base, { seat, time: '2026-12-13 17:' + String(seat).padStart(2, '0') }, o));
+    await pR.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, [mk(1, { resH: 1080, hz: 144, fps: { avg: 205, low1: 150 } }), mk(2, { resH: 1080, hz: 144, fps: { avg: 195, low1: 150 } }), mk(3, { resH: 1080, hz: 144, fps: { avg: 210, low1: 150 } }), mk(4, { resH: 1440, hz: 144, fps: { avg: 140, low1: 100 } }),
+      mk(5, { app: 'VALORANT-Win64-Shipping.exe', resH: 1080, hz: 144, fps: { avg: 143.9, low1: 120 }, gpu: { utilAvg: 60 }, present: { mode: 'Composed: Flip', vsync: true } }), mk(6, { app: 'VALORANT-Win64-Shipping.exe', resH: 1080, hz: 144, fps: { avg: 143.7, low1: 120 }, gpu: { utilAvg: 60 }, present: { mode: 'Composed: Flip', vsync: true } }),
+      mk(7, { app: 'Overwatch.exe', resH: 1080, hz: 144, fps: { avg: 143.8, low1: 120 }, gpu: { utilAvg: 60 } }), mk(8, { app: 'Overwatch.exe', resH: 1080, hz: 240, fps: { avg: 380, low1: 250 } })].join('\n'));
+    await pR.waitForTimeout(300);
+    const i4 = await pR.$$eval('[data-gt]', els => els.findIndex(e => /4번/.test(e.innerText)));
+    await pR.click('[data-gt="' + i4 + '"]'); const d4 = await pR.innerText('#gtDetail');
+    const lk = await pR.evaluate(() => { const P = window.__pcbang, sp = { gpu: P.matchGpu('RTX 4060'), cpu: P.matchCpu('i5-12400F') }; const a = P.fpsLookup('pubg', sp, '2160'), v = P.fpsLookup('val', sp, '1080'), o = P.fpsLookup('ow', sp, '1080'); return [a.resMatch, a.resList.join('/'), v.capped, v.capMax, o.avg, o.n, o.capped]; });
+    ok(!/같은 부품 실측보다 많이 낮음/.test(d4) && lk.join() === 'false,1080/1440,true,144,380,1,false', '실측 FPS: 다른 해상도 표시·QHD 좌석 오경보 없음·제한 기록은 빼거나 표시 (' + lk.join() + ')');
+    // 좌석 보고서: 21번(240Hz) 좌석을 60Hz 카운터 PC 에서 열어도 240fps 기준
+    await pR.click('[data-tab="log"]');
+    await pR.evaluate(t => { document.querySelector('#shopPaste').value = t; document.querySelector('#shopImportBtn').click(); }, 'PCBANG1:' + b64({ v: 2, time: '2026-12-13 18:00', seat: 21, cpu: 'Intel(R) Core(TM) i5-12400F', gpus: [{ name: 'NVIDIA GeForce RTX 4060', vram: 8 }], ramGB: 16, os: 'win11', hz: 240, displays: [{ name: 'M', res: '1920x1080', hz: 240, maxHz: 240, primary: true, adapter: 'NVIDIA GeForce RTX 4060' }] }));
+    await pR.waitForTimeout(200);
+    const rep = await pR.evaluate(() => window.__pcbang.seatReportHTML('seat:21'));
+    ok(/240fps 미만/.test(rep) && /1080p · 240fps 기준/.test(rep) && /제한 걸린 기록\(최대 144fps\)/.test(rep), '좌석 보고서: 그 좌석 모니터(240Hz)·해상도 기준, 제한 걸린 기록 표시');
+    await pR.context().close();
+  }
+
+  // 실측 FPS 데이터 '모두 지우기'는 새로 고침 뒤에도 그대로, 큰 데이터 파일을 합쳐도 이 매장 기록은 남고 뺀 개수를 알림
+  {
+    const pX = await (await browser.newContext()).newPage(); pX.on('pageerror', e => errs.push(e.message)); pX.on('dialog', d => d.accept());
+    await pX.goto(URL + '#game'); await pX.waitForTimeout(200);
+    await pX.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, 'PCBANGG1:' + b64({ v: 1, kind: 'game', seat: 3, time: '2026-12-13 19:00', app: 'TslGame.exe', gpuName: 'NVIDIA GeForce RTX 4060', cpuName: 'Intel(R) Core(TM) i5-12400F', resH: 1080, fps: { avg: 170, low1: 110 }, cpu: {}, gpu: {}, tl: {} }));
+    await pX.waitForTimeout(250);
+    const recs = Array.from({ length: 5000 }, (_, i) => ({ id: 'x' + i, game: 'pubg', app: 'TslGame.exe', gpu: 'RTX 3060 12GB', cpu: 'i5-12400F', res: '1080', avg: 120 + (i % 30), low1: 80, hz: 144, t: '2026-11-' + String(1 + (i % 28)).padStart(2, '0') + ' 10:00', s: 60, cap: null }));
+    await pX.setInputFiles('#fpsDbImport', { name: 'fps.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'pcbang-fps', v: 1, recs })) });
+    await pX.waitForTimeout(500);
+    const t1 = await pX.textContent('#toast'), a = await pX.evaluate(() => { const d = window.__pcbang.fpsDb(); return [d.length, d.filter(r => r.src === 'local').length]; });
+    await pX.click('#fpsDbClear'); await pX.waitForTimeout(150);
+    await pX.reload(); await pX.waitForTimeout(300);
+    const b = await pX.evaluate(() => window.__pcbang.fpsDb().length);
+    ok(a.join() === '5000,1' && /4999개를 합쳤어요/.test(t1) && /다른 매장 기록 1개는 뺐어요/.test(t1) && b === 0, '실측 FPS 데이터: 이 매장 기록 유지·뺀 개수 알림·모두 지우기 유지 (' + a.join() + ', ' + t1 + ', 새로 고침 뒤 ' + b + ')');
+    await pX.context().close();
+  }
+
+  // 저장 공간이 꽉 차면 불러오기 성공 문구만 보이지 않고 저장 못 한 것을 알림(매장 현황에도 계속 표시)
+  {
+    const pQ = await (await browser.newContext()).newPage(); pQ.on('pageerror', e => errs.push(e.message));
+    await pQ.goto(URL + '#log'); await pQ.waitForTimeout(200);
+    await pQ.evaluate(() => { const o = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'pcbang_store_v1') throw new DOMException('full', 'QuotaExceededError'); return o.call(this, k, v); }; });
+    await pQ.evaluate(t => { document.querySelector('#shopPaste').value = t; document.querySelector('#shopImportBtn').click(); }, 'PCBANG1:' + b64({ v: 2, time: '2026-12-13 20:00', seat: 31, cpu: 'Intel(R) Core(TM) i5-12400F', gpus: [{ name: 'NVIDIA GeForce RTX 4060', vram: 8 }], ramGB: 16, os: 'win11' }));
+    await pQ.waitForTimeout(250);
+    const t = await pQ.textContent('#toast'), box = await pQ.$$eval('#shopSum .badbox', x => x.map(e => e.textContent).join(''));
+    ok(/불러왔어요 · 하지만 브라우저 저장 공간이 부족해 저장하지 못했어요\(매장 현황\)/.test(t) && /저장하지 못했어요/.test(box), '저장 공간 부족: 불러오기 알림·매장 현황 경고 (' + t.slice(0, 60) + ')');
+    await pQ.context().close();
+  }
+
+  // 이전 테스트와 비교: 길이가 달라도 분당 끊김으로, 입력 지연·표시 방식·수직 동기화 변화 표시
+  {
+    const pK = await (await browser.newContext()).newPage(); pK.on('pageerror', e => errs.push(e.message));
+    await pK.goto(URL + '#game'); await pK.waitForTimeout(200);
+    const mk = (time, o) => 'PCBANGG1:' + b64(Object.assign({ v: 1, kind: 'game', seat: 44, time, app: 'TslGame.exe', hz: 144, cpu: {}, gpu: { utilAvg: 97 }, tl: {} }, o));
+    await pK.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, [mk('2026-12-12 10:00', { durationS: 300, fps: { avg: 120, low1: 80, stutters: 10, stutterPerMin: 2 }, latency: { med: 62 }, present: { mode: 'Composed: Copy with GPU GDI', vsync: true } }), mk('2026-12-13 10:00', { durationS: 60, fps: { avg: 150, low1: 100, stutters: 4, stutterPerMin: 4 }, latency: { med: 21 }, present: { mode: 'Hardware Composed: Independent Flip', vsync: false } })].join('\n'));
+    await pK.waitForTimeout(300);
+    const i = await pK.$$eval('[data-gt]', els => els.findIndex(e => /12-13 10:00/.test(e.innerText)));
+    await pK.click('[data-gt="' + i + '"]');
+    const d = await pK.innerText('#gtDetail'), foc = await pK.evaluate(() => document.activeElement && document.activeElement.dataset.gt);
+    const want = ['300초 → 이번 60초', '분당 끊김 2.0→4.0', '입력 지연 62→21ms', '표시 방식 창 모드(복사, 느림) → 전체 화면급(독립 플립)', '수직 동기화 켜짐 → 꺼짐'];
+    const miss = want.filter(w => d.indexOf(w) < 0);
+    ok(!miss.length && foc === String(i), '이전 테스트와 비교: 분당 끊김·입력 지연·표시 방식·수직 동기화, 목록 초점 유지' + (miss.length ? ' (없음: ' + miss.join(' / ') + ')' : '') + ' (초점 ' + foc + ')');
+    // 360px 폰: 게임 중 핑 표가 있어도 가로로 넘치지 않음
+    await pK.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, mk('2026-12-13 11:00', { durationS: 60, fps: { avg: 150, low1: 100 }, ping: { gwHost: '192.168.0.1', extHost: '168.126.63.1', gsHost: 'very-long-game-server-host-name.example.com', gw: { n: 60, loss: 0, avg: 0.5, max: 2, jitter: 0.1, spikes: 0 }, ext: { n: 60, loss: 0, avg: 8, max: 20, jitter: 1, spikes: 0 }, gs: { n: 60, loss: 0, avg: 30, max: 50, jitter: 2, spikes: 1 } } }));
+    await pK.waitForTimeout(300);
+    await pK.setViewportSize({ width: 360, height: 780 }); await pK.waitForTimeout(150);
+    const sw = await pK.evaluate(() => document.documentElement.scrollWidth);
+    ok(sw <= 360, '360px 폰: 실전 테스트 탭 가로 넘침 없음 (' + sw + ')');
+    await pK.context().close();
+  }
+
+  // 파일 고르기 입력칸은 키보드로 닿음(hidden 아님) · 노트북 내장 화면은 '내장 그래픽 단자' 아님 · 라이젠 APU 내장 그래픽 이름 · XMP 없는 램은 정상 표시
+  {
+    const fin = await page.evaluate(() => ['gtFile', 'fpsDbImport', 'shopRestore', 'shopFile'].map(id => { const e = document.getElementById(id); return e && !e.hidden && getComputedStyle(e).display !== 'none' && e.classList.contains('vh'); }));
+    ok(fin.every(Boolean), '파일 고르기 입력칸 4개: 키보드로 닿음 (' + fin.join() + ')');
+    const mo = await page.evaluate(() => { const f = window.__pcbang.monOnIgpu, lap = [{ name: 'NVIDIA GeForce RTX 4060 Laptop GPU' }, { name: 'Intel(R) Iris(R) Xe Graphics' }];
+      return [f({ gpus: lap, displays: [{ primary: true, internal: true, adapter: 'Intel(R) Iris(R) Xe Graphics' }] }), f({ gpus: lap, displays: [{ primary: true, adapter: 'Intel(R) Iris(R) Xe Graphics' }] }), f({ gpus: [{ name: 'AMD Radeon(TM) RX Vega 11 Graphics' }], displays: [{ primary: true, adapter: 'AMD Radeon(TM) RX Vega 11 Graphics' }] }), f({ gpus: [{ name: 'AMD Radeon RX 6600' }, { name: 'AMD Radeon(TM) Vega 8 Graphics' }], displays: [{ primary: true, adapter: 'AMD Radeon(TM) Vega 8 Graphics' }] })]; });
+    ok(mo.join() === 'false,true,false,true', '모니터 단자: 노트북 내장 화면 제외·외장 모니터는 판정·APU 만 있으면 아님·APU+RX 6600 이면 판정 (' + mo.join() + ')');
+    const pM = await (await browser.newContext()).newPage(); pM.on('pageerror', e => errs.push(e.message));
+    await pM.goto(URL + '#spec'); await pM.waitForTimeout(200);
+    await pM.fill('#nativeIn', 'PCBANG1:' + b64({ v: 2, time: '2026-12-13 21:00', cpu: 'Intel(R) Core(TM) i5-13400F', gpus: [{ name: 'NVIDIA GeForce RTX 4060', vram: 8 }], ramGB: 32, ramSpeed: 4800, ramRated: 5600, ramRatedSrc: 'spd', ramXmpOff: false, os: 'win11' })); await pM.click('#nativeApply'); await pM.waitForTimeout(150);
+    const kv = await pM.innerText('#detKv');
+    ok(/5600MT\/s \(램 기본 규격\)/.test(kv) && /XMP 없는 램 · CPU 규격 속도로 동작\(정상\)/.test(kv) && !/XMP 꺼짐 의심/.test(kv), '램 정격: XMP 없는 램은 정상 표시');
+    await pM.context().close();
+  }
+
   // PowerShell 스크립트 괄호·따옴표 짝 (주석 # 이 줄 중간에서 코드를 지워 문법 오류가 나는 실수 방지)
   {
     const fs = require('fs');
@@ -462,7 +599,7 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     if (r.error) console.log('skip PowerShell 파서 검사 (pwsh 없음)');
     else ok(r.status === 0, 'PowerShell 파서: 문법 오류 없음' + (r.status ? ' — ' + (r.stdout || '').trim().slice(0, 300) : ''));
 
-    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 17개 동시)
+    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 21개 동시)
     // → 그 결과 코드를 웹 앱에 그대로 넣어 보기(프로그램 → 웹 앱 끝까지). PCB_SKIP_SIM=1 이면 건너뜀
     if (!r.error && !process.env.PCB_SKIP_SIM) {
       const fs = require('fs'), codesF = path.join(require('os').tmpdir(), 'pcb_simcodes_' + process.pid + '.json');
@@ -474,13 +611,16 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
         let hd = ''; const bad = [];
         outS.split('\n').forEach(l => { if (/^\[/.test(l)) hd = l.trim(); else if (/FAIL/.test(l)) bad.push(hd + ' ' + l.trim()); });
         ok(rs.status === 0, '프로그램 모의 실행(게임 테스트·PC 점검): ' + (rs.status === 0 ? outS.split('\n').pop() : (bad.join(' / ') || outS.slice(-400)).slice(0, 900)));
-        ok(Object.keys(codes).length === 17, '모의 실행 결과 코드 17개 (' + Object.keys(codes).join(',') + ')');
+        ok(Object.keys(codes).length === 21, '모의 실행 결과 코드 21개 (' + Object.keys(codes).join(',') + ')');
         // 게임 테스트 결과 코드 → 실전 테스트 화면(판정 문구·FPS 못 잰 까닭)
         const GT = {
           basic: { has: [/끊김 분당/, /평균 fps/], not: [/고칠 것/] },
           copyvsync: { has: [/창 모드\(복사 방식\)로 실행됨/, /수직 동기화\(V-Sync\) 켜짐/, /화면에 못 나간 프레임 2\d%/, /입력 지연\(마우스·키보드→화면\) 중간 \d+ms/] },
           pause: { has: [/5초 넘는 7\.0초는 FPS 계산에서 뺌/, /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 7\.0초\)/] },
           hitch: { has: [/게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)/] },
+          longfreeze: { has: [/고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 6\.\d초\)/, /5초 넘는 6\.\d초는 FPS 계산에서 뺌/] },
+          capped: { has: [/확인 FPS가 117에 묶여 있음 \(모니터 144Hz\)/, /프레임 제한 117fps/], not: [/고칠 것/] },
+          legacy: { has: [/평균 fps/, /끊김 분당 \d+회/, /점검 프로그램 판정 원문 \d+줄/] },
           away: { has: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /실측 FPS 데이터에 넣지 않았어요/] },
           noadmin: { has: [/FPS는 측정되지 않았어요: 관리자 권한이 아님/] },
           nopm: { has: [/FPS는 측정되지 않았어요: FPS 측정 도구\(PresentMon\)를 내려받지 못함/] },
@@ -504,8 +644,10 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
         const PC = {
           'pc-basic': { has: [/모니터가 60Hz로 동작/, /전원 관리 옵션: 균형 조정/, /XMP/, /재부팅 대기 중인 업데이트가 있음/, /C: 드라이브 여유 공간 40GB \(8%\)/, /백그라운드 프로그램이 CPU를 많이 씀: xmrig/, /PL1/, /포인터 정확도 향상/] },
           'pc-good': { has: [/권장 충족 10개/], not: [/60Hz로 동작|전원 관리 옵션|XMP|재부팅|여유 공간|백그라운드 프로그램|PL1|포인터 정확도|게이트웨이|드라이버가 오래됨/] },
-          'pc-diskless': { has: [/노하드\(디스크리스\) 환경: iSCSI/], note: [/재부팅 대기 중인 업데이트가 있음/, /C: 드라이브 여유 공간 6GB \(1%\)/] },
-          'pc-amd': { has: [/게이트웨이 핑 이상 \(중간값 [\d.]+ms, 손실 25%\)/], not: [/그래픽 드라이버가 오래됨/] }
+          'pc-diskless': { has: [/노하드\(디스크리스\) 환경: iSCSI/, /모니터가 메인보드\(내장 그래픽\) 단자에 연결됨/], note: [/재부팅 대기 중인 업데이트가 있음/, /C: 드라이브 여유 공간 6GB \(1%\)/] },
+          'pc-amd': { has: [/게이트웨이 핑 이상 \(중간값 [\d.]+ms, 손실 25%\)/, /외부 인터넷 응답 없음 \(매장 안 게이트웨이도 불안정\)/, /Windows 10 빌드 18363/, /랜 연결 속도 100Mbps/], not: [/그래픽 드라이버가 오래됨/, /게이트웨이는 정상/] },
+          // 노트북 내장 화면은 내장 그래픽 연결이 정상 — 손볼 곳은 와이파이뿐(브라우저 그래픽 가속은 이 테스트 브라우저 탓이라 뺌)
+          'pc-laptop': { has: [/와이파이로 연결됨/], not: [/내장 그래픽\) 단자/, /60Hz로 동작/, /전원 관리 옵션/, /XMP/, /PL1/, /재부팅/, /여유 공간/, /게이트웨이/, /드라이버가 오래됨/] }
         };
         for (const k of Object.keys(PC)) {
           if (!codes[k]) { ok(false, '모의 결과 코드 없음: ' + k); continue; }
