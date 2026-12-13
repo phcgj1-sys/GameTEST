@@ -391,7 +391,102 @@ try {
 } catch {}
 
 # ---------- PresentMon 결과 해석 ----------
+# 프레임이 수십만 줄이라 PowerShell 5.1 로 한 줄씩 읽으면 수십 초 걸리고 창이 멈춤 → C# 으로 읽고 계산(같은 방식).
+# 컴파일이 안 되는 PC(보안 정책 등)는 아래 PowerShell 방식으로 대신 계산(PCB_PM_PS=1 이면 일부러 PowerShell 방식: 검사용)
+$pmSrc = @'
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+public class PcbPmEntry {
+  public List<double> ft = new List<double>(); public int gapN;
+  public double gb; public int gbn; public double cb; public int cbn;
+  public Dictionary<string, int> modes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+  public int sync, syncN, tear, tearN, drop, dispN;
+  public List<double> lat = new List<double>(); public double ae; public int aen;
+}
+public class PcbPmStats {
+  public int n, w1, w01, stut, smooth, rough, frz;
+  public double tot, med, p99, max, s1, s01, stutMs, lowMs, frzMax, gapMs;
+  public int[] fpsTl = new int[0]; public double[] ftMaxTl = new double[0];
+}
+public static class PcbPm {
+  static int Col(Dictionary<string, int> ix, params string[] names) { foreach (string nm in names) { int v; if (ix.TryGetValue(nm, out v)) return v; } return -1; }
+  static bool Num(string[] f, int i, out double v) { v = 0; return i >= 0 && f.Length > i && double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v); }
+  public static Dictionary<string, PcbPmEntry> Read(string path) {
+    Dictionary<string, PcbPmEntry> by = new Dictionary<string, PcbPmEntry>(StringComparer.OrdinalIgnoreCase);
+    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+    using (StreamReader sr = new StreamReader(fs)) {
+      string h = sr.ReadLine(); if (h == null) return by;
+      string[] hdr = h.Split(','); Dictionary<string, int> ix = new Dictionary<string, int>();
+      for (int k = 0; k < hdr.Length; k++) ix[hdr[k].Trim().ToLowerInvariant()] = k;
+      int iApp = Col(ix, "application"), iPid = Col(ix, "processid"), iSc = Col(ix, "swapchainaddress");
+      int iFt = Col(ix, "msbetweenpresents", "frametime", "msbetweenappstart", "msbetweendisplaychange");
+      int iCb = Col(ix, "cpubusy"), iCw = Col(ix, "cpuwait");
+      int iGb = Col(ix, "msgpubusy", "gpubusy", "msgpuactive");
+      int iPm = Col(ix, "presentmode"), iTear = Col(ix, "allowstearing"), iSync = Col(ix, "syncinterval"), iDrop = Col(ix, "dropped");
+      int iDisp = Col(ix, "displayedtime", "msbetweendisplaychange");
+      int iLat = Col(ix, "msallinputtophotonlatency", "allinputtophotonlatency", "msclicktophotonlatency", "clicktophotonlatency");
+      int iCpuB = Col(ix, "mscpubusy", "cpubusy");
+      int iAe = Col(ix, "msanimationerror", "animationerror");
+      if (iApp < 0) return by;
+      string ln;
+      while ((ln = sr.ReadLine()) != null) {
+        string[] f = ln.Split(',');
+        double ft = 0, g;
+        if (iFt >= 0) { if (!Num(f, iFt, out ft)) continue; }
+        else if (iCb >= 0 && iCw >= 0 && f.Length > Math.Max(iCb, iCw)) { double a1, b1; if (!(Num(f, iCb, out a1) && Num(f, iCw, out b1))) continue; ft = a1 + b1; }
+        else continue;
+        if (ft <= 0) continue;
+        string key = (f.Length > iApp ? f[iApp] : "") + "|" + (iPid >= 0 && f.Length > iPid ? f[iPid] : "");
+        if (iSc >= 0 && f.Length > iSc) key += "|" + f[iSc];
+        PcbPmEntry e; if (!by.TryGetValue(key, out e)) { e = new PcbPmEntry(); by[key] = e; }
+        e.ft.Add(ft);
+        if (ft > 5000) { e.gapN++; continue; }
+        if (Num(f, iGb, out g)) { e.gb += g; e.gbn++; }
+        if (Num(f, iCpuB, out g)) { e.cb += g; e.cbn++; }
+        if (iPm >= 0 && f.Length > iPm) { string m = f[iPm]; if (m.Length > 0 && !string.Equals(m, "NA", StringComparison.OrdinalIgnoreCase)) { int c; e.modes.TryGetValue(m, out c); e.modes[m] = c + 1; } }
+        if (iSync >= 0 && f.Length > iSync) { int si; if (int.TryParse(f[iSync], out si)) { e.syncN++; if (si > 0) e.sync++; } }
+        if (iTear >= 0 && f.Length > iTear) { if (f[iTear] == "1") { e.tear++; e.tearN++; } else if (f[iTear] == "0") e.tearN++; }
+        if (iDrop >= 0 && f.Length > iDrop) { e.dispN++; if (f[iDrop] == "1") e.drop++; }
+        else if (iDisp >= 0 && f.Length > iDisp) { e.dispN++; if (f[iDisp].Length == 0 || string.Equals(f[iDisp], "NA", StringComparison.OrdinalIgnoreCase)) e.drop++; }
+        if (iLat >= 0 && f.Length > iLat && e.lat.Count < 50000) { if (Num(f, iLat, out g) && g > 0 && g < 1000) e.lat.Add(g); }
+        if (Num(f, iAe, out g)) { e.ae += Math.Abs(g); e.aen++; }
+      }
+    }
+    return by;
+  }
+  public static PcbPmStats Stats(double[] all) {
+    PcbPmStats s = new PcbPmStats();
+    List<double> lst = new List<double>(all.Length);
+    foreach (double x in all) { if (x <= 5000) lst.Add(x); if (x >= 1000) { s.frz++; if (x > s.frzMax) s.frzMax = x; if (x > 5000) s.gapMs += x; } }
+    double[] arr = lst.ToArray(); int n = arr.Length; s.n = n; if (n == 0) return s;
+    double tot = 0; foreach (double x in arr) tot += x; s.tot = tot;
+    double[] srt = (double[])arr.Clone(); Array.Sort(srt);
+    s.med = srt[Math.Min(n - 1, (int)Math.Floor(0.5 * (n - 1)))]; s.p99 = srt[Math.Min(n - 1, (int)Math.Floor(0.99 * (n - 1)))]; s.max = srt[n - 1];
+    s.w1 = Math.Max(1, (int)Math.Floor(n * 0.01)); s.w01 = Math.Max(1, (int)Math.Floor(n * 0.001));
+    for (int k = n - s.w1; k < n; k++) s.s1 += srt[k];
+    for (int k = n - s.w01; k < n; k++) s.s01 += srt[k];
+    int win = Math.Max(1, (int)Math.Round(Math.Sqrt(tot / n) * 10));
+    double ws = 0; double[] contrib = new double[n];
+    for (int k = 0; k < n; k++) {
+      double x = arr[k], cv = x; if (k > 0 && x > arr[k - 1] * 3) cv = arr[k - 1];
+      contrib[k] = cv; ws += cv; if (k >= win) ws -= contrib[k - win];
+      double ma = ws / Math.Min(k + 1, win);
+      if (x > Math.Max(2.5 * ma, 25)) { s.stut++; s.stutMs += x; } else if (x > 1000.0 / 60) s.lowMs += x;
+    }
+    for (int k = 1; k < n; k++) { double d = Math.Abs(arr[k] - arr[k - 1]); if (d < 2) s.smooth++; else if (d >= 8) s.rough++; }
+    List<int> tl = new List<int>(); List<double> tm = new List<double>();
+    double acc = 0, mxf = 0; int bucket = 0, cnt = 0;
+    foreach (double x in all) { acc += x; while (acc >= 1000.0 * (bucket + 1)) { tl.Add(cnt); tm.Add(mxf); bucket++; cnt = 0; mxf = 0; } cnt++; if (x > mxf) mxf = x; }
+    s.fpsTl = tl.ToArray(); s.ftMaxTl = tm.ToArray();
+    return s;
+  }
+}
+'@
 $fps = $null; $fpsTl = @(); $ftMaxTl = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmPid = $null
+$pmFast = $false
+if ($pmProc -and -not $env:PCB_PM_PS) { try { if (-not ('PcbPm' -as [type])) { Add-Type -TypeDefinition $pmSrc -ErrorAction Stop }; $pmFast = $true } catch { $pmFast = $false } }
 if ($pmProc) {
   if (-not (Test-Path $pmCsv)) {
     $xc = $null; try { if ($pmProc.HasExited) { $xc = $pmProc.ExitCode } } catch {}
@@ -400,7 +495,9 @@ if ($pmProc) {
   }
   else {
     try {
-      $sr = $null
+      $sr = $null; $byApp = $null
+      if ($pmFast) { try { $byApp = [PcbPm]::Read($pmCsv) } catch { $byApp = $null; $pmFast = $false } }
+      if ($null -eq $byApp) {
       $sr = New-Object System.IO.StreamReader($pmCsv)
       $hdr = $sr.ReadLine().Split(',')
       $ix = @{}; for ($k = 0; $k -lt $hdr.Length; $k++) { $ix[$hdr[$k].Trim().ToLower()] = $k }
@@ -418,8 +515,9 @@ if ($pmProc) {
       $iCpuB = $null; foreach ($cn in @('mscpubusy', 'cpubusy')) { if ($ix.ContainsKey($cn)) { $iCpuB = $ix[$cn]; break } }
       $iAe = $null; foreach ($cn in @('msanimationerror', 'animationerror')) { if ($ix.ContainsKey($cn)) { $iAe = $ix[$cn]; break } }
       $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
-      $byApp = @{}
+      $byApp = @{}; $lnN = 0
       while ($null -ne ($ln = $sr.ReadLine())) {
+        if ($gui -and ((++$lnN) % 4000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
         $f = $ln.Split(',')
         $ft = 0.0
         if ($null -ne $iFt) { if ($f.Length -le $iFt -or -not [double]::TryParse($f[$iFt], $flt, $inv, [ref]$ft)) { continue } }
@@ -444,12 +542,17 @@ if ($pmProc) {
         if ($null -ne $iAe -and $f.Length -gt $iAe) { $g = 0.0; if ([double]::TryParse($f[$iAe], $flt, $inv, [ref]$g)) { $e.ae += [math]::Abs($g); $e.aen++ } }
       }
       $sr.Close(); $sr = $null
+      }
       $pick = $null
       if ($gamePid) { $pick = @($byApp.Keys | Where-Object { $_ -match ('^[^|]*\|' + $gamePid + '(\||$)') } | Sort-Object { $byApp[$_].ft.Count } -Descending)[0] }
       if (-not $pick) { $pick = @($byApp.Keys | Where-Object { (($_ -split '\|')[0] -replace '\.exe$', '') -notmatch $skipRx } | Sort-Object { $byApp[$_].ft.Count } -Descending)[0] }
       if ($pick -and ($byApp[$pick].ft.Count - $byApp[$pick].gapN) -ge 30) {
         $pmApp = ($pick -split '\|')[0]; try { $pmPid = [int](($pick -split '\|')[1]) } catch {}
-        $all = $byApp[$pick].ft.ToArray(); $arr = $all
+        $all = $byApp[$pick].ft.ToArray()
+        $st = $null
+        if ($pmFast) { try { $st = [PcbPm]::Stats($all) } catch { $st = $null } }
+        if ($null -eq $st) {
+        $arr = $all
         if ($byApp[$pick].gapN -gt 0) { $lst = New-Object System.Collections.Generic.List[double]; foreach ($x in $all) { if ($x -le 5000) { $lst.Add($x) } }; $arr = $lst.ToArray() }
         # 화면 멈춤: 1초 넘는 프레임(5초 넘는 공백 포함) 횟수·가장 긴 시간
         $frz = 0; $frzMax = 0.0; $gapMs = 0.0
@@ -458,7 +561,6 @@ if ($pmProc) {
         $srt = $arr.Clone(); [Array]::Sort($srt)
         $n = $srt.Length
         $p = { param($q) $srt[[math]::Min($n - 1, [int][math]::Floor($q * ($n - 1)))] }
-        $med = & $p 0.5
         $w1 = [math]::Max(1, [int][math]::Floor($n * 0.01)); $w01 = [math]::Max(1, [int][math]::Floor($n * 0.001))
         $s1 = 0.0; for ($k = $n - $w1; $k -lt $n; $k++) { $s1 += $srt[$k] }
         $s01 = 0.0; for ($k = $n - $w01; $k -lt $n; $k++) { $s01 += $srt[$k] }
@@ -467,6 +569,7 @@ if ($pmProc) {
         $win = [math]::Max(1, [int][math]::Round([math]::Sqrt($tot / $n) * 10))
         $stut = 0; $stutMs = 0.0; $lowMs = 0.0; $ws = 0.0; $contrib = New-Object 'double[]' $n
         for ($k = 0; $k -lt $n; $k++) {
+          if ($gui -and ($k % 20000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
           $x = $arr[$k]; $cv = $x; if ($k -gt 0 -and $x -gt $arr[$k - 1] * 3) { $cv = $arr[$k - 1] }
           $contrib[$k] = $cv; $ws += $cv; if ($k -ge $win) { $ws -= $contrib[$k - $win] }
           $ma = $ws / [math]::Min($k + 1, $win)
@@ -475,7 +578,19 @@ if ($pmProc) {
         # 프레임 고르기: 연속 프레임 시간 차이 2ms 미만(부드러움)·8ms 이상(덜컥거림) 비율
         $dSmooth = 0; $dRough = 0
         for ($k = 1; $k -lt $n; $k++) { $d = [math]::Abs($arr[$k] - $arr[$k - 1]); if ($d -lt 2) { $dSmooth++ } elseif ($d -ge 8) { $dRough++ } }
-        $fps = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($s1 / $w1)); low01 = R1 (1000.0 / ($s01 / $w01)); p50ms = R1 $med; p99ms = R1 (& $p 0.99); maxms = R1 $srt[$n - 1]; stutters = $stut; stutterPerMin = R1 ($stut / ($tot / 60000.0)); stutterTimePct = R1 ($stutMs * 100 / $tot); below60Pct = R1 ($lowMs * 100 / $tot); smoothPct = R1 ($dSmooth * 100 / [math]::Max(1, $n - 1)); roughPct = R1 ($dRough * 100 / [math]::Max(1, $n - 1)); freezeN = $frz; freezeMaxMs = [int]$frzMax; pauseS = R1 ($gapMs / 1000) }
+        # 1초 단위 타임라인(공백 포함: 멈춘 초는 0fps)
+        $tlF = New-Object System.Collections.Generic.List[int]; $tlM = New-Object System.Collections.Generic.List[double]
+        $acc = 0.0; $bucket = 0; $cnt = 0; $mxf = 0.0
+        foreach ($x in $all) {
+          $acc += $x
+          while ($acc -ge 1000.0 * ($bucket + 1)) { $tlF.Add($cnt); $tlM.Add($mxf); $bucket++; $cnt = 0; $mxf = 0.0 }
+          $cnt++; if ($x -gt $mxf) { $mxf = $x }
+        }
+        $st = @{ n = $n; tot = $tot; med = (& $p 0.5); p99 = (& $p 0.99); max = $srt[$n - 1]; s1 = $s1; w1 = $w1; s01 = $s01; w01 = $w01; stut = $stut; stutMs = $stutMs; lowMs = $lowMs; smooth = $dSmooth; rough = $dRough; frz = $frz; frzMax = $frzMax; gapMs = $gapMs; fpsTl = $tlF.ToArray(); ftMaxTl = $tlM.ToArray() }
+        }
+        $n = $st.n; $tot = $st.tot
+        $fps = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($st.s1 / $st.w1)); low01 = R1 (1000.0 / ($st.s01 / $st.w01)); p50ms = R1 $st.med; p99ms = R1 $st.p99; maxms = R1 $st.max; stutters = $st.stut; stutterPerMin = R1 ($st.stut / ($tot / 60000.0)); stutterTimePct = R1 ($st.stutMs * 100 / $tot); below60Pct = R1 ($st.lowMs * 100 / $tot); smoothPct = R1 ($st.smooth * 100 / [math]::Max(1, $n - 1)); roughPct = R1 ($st.rough * 100 / [math]::Max(1, $n - 1)); freezeN = $st.frz; freezeMaxMs = [int]$st.frzMax; pauseS = R1 ($st.gapMs / 1000) }
+        $fpsTl = @($st.fpsTl); $ftMaxTl = @($st.ftMaxTl | ForEach-Object { R1 $_ })
         $e = $byApp[$pick]
         if ($e.cbn -gt 0) { $cpuBusyRatio = R1 (($e.cb / $e.cbn) / ($tot / $n) * 100) }
         $pres = [ordered]@{}
@@ -486,13 +601,6 @@ if ($pmProc) {
         if ($e.aen -gt 0) { $pres.animErrMs = [math]::Round($e.ae / $e.aen, 2) }
         if ($pres.Count) { $present = $pres }
         if ($e.lat.Count -ge 20) { $la = $e.lat.ToArray(); [Array]::Sort($la); $latency = [ordered]@{ n = $la.Length; med = R1 $la[[int][math]::Floor(($la.Length - 1) / 2)]; p95 = R1 $la[[int][math]::Floor(($la.Length - 1) * 0.95)] } }
-        # 1초 단위 타임라인
-        $acc = 0.0; $bucket = 0; $cnt = 0; $mxf = 0.0
-        foreach ($x in $all) {
-          $acc += $x
-          while ($acc -ge 1000.0 * ($bucket + 1)) { $fpsTl += $cnt; $ftMaxTl += (R1 $mxf); $bucket++; $cnt = 0; $mxf = 0.0 }
-          $cnt++; if ($x -gt $mxf) { $mxf = $x }
-        }
         if ($byApp[$pick].gbn -gt 0) { $gpuBusyRatio = R1 (($byApp[$pick].gb / $byApp[$pick].gbn) / ($tot / $n) * 100) }
       } else { $pmNote = '게임 프레임을 찾지 못함(게임이 실행 중이었는지 확인)' }
     } catch { $pmNote = 'PresentMon 결과를 읽지 못함' } finally { if ($sr) { $sr.Close() } }

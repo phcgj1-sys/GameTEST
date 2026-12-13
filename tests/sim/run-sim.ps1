@@ -3,15 +3,18 @@
 # 가짜 PresentMon(fakepm.py)·nvidia-smi(fake-nvidia-smi.py)·clip(fake-clip.sh)이 실제 시간에 맞춰 기록해요.
 # 사용: pwsh -NoProfile -File tests/sim/run-sim.ps1 -Scenario basic -Seconds 20 [-Out 결과.json]
 # 시나리오: basic copyvsync pause hitch away noadmin nopm pmfail pmexit nonv (check-sim.ps1 참고)
+# 이름 끝에 -ps 를 붙이면(basic-ps 등) C# 대신 PowerShell 로 PresentMon 결과를 계산(두 방식 결과가 같은지 검사용)
 param([string]$Script = '', [string]$Scenario = 'basic', [int]$Seconds = 20, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $simDir = $PSScriptRoot
+$base = $Scenario -replace '-ps$', ''
+if ($base -ne $Scenario) { $env:PCB_PM_PS = '1' } else { Remove-Item Env:PCB_PM_PS -ErrorAction SilentlyContinue }
 if (-not $Script) { $Script = Join-Path $simDir '../../game-test.ps1' }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('gtsim_' + $Scenario + '_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $bin = Join-Path $work 'bin'
 New-Item -ItemType Directory -Path $work, $bin, (Join-Path $work 'home/Desktop'), (Join-Path $work 'temp') -Force | Out-Null
 # 가짜 프로그램: 윈도우 이름(.exe) 그대로 PATH 에 둠(nonv: NVIDIA 그래픽카드 없음)
-if ($Scenario -ne 'nonv') { Copy-Item (Join-Path $simDir 'fake-nvidia-smi.py') (Join-Path $bin 'nvidia-smi.exe') }
+if ($base -ne 'nonv') { Copy-Item (Join-Path $simDir 'fake-nvidia-smi.py') (Join-Path $bin 'nvidia-smi.exe') }
 Copy-Item (Join-Path $simDir 'fake-clip.sh') (Join-Path $bin 'clip.exe')
 & chmod +x (Join-Path $bin '*')
 
@@ -22,20 +25,20 @@ function Patch([string]$old, [string]$new) {
 }
 # 관리자 권한 확인(WindowsIdentity)은 리눅스에서 안 되므로 그 한 줄만 바꿈
 $adminLine = 'try { $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch {}'
-if ($Scenario -eq 'noadmin') { Patch $adminLine '$isAdmin = $false' } else { Patch $adminLine '$isAdmin = $true' }
+if ($base -eq 'noadmin') { Patch $adminLine '$isAdmin = $false' } else { Patch $adminLine '$isAdmin = $true' }
 # 리눅스 pwsh 는 System.Drawing 형식 상수를 컴파일할 때 오류가 나서(윈도우에서는 정상) 문자열로 바꿈
 Patch '[System.Drawing.FontStyle]::Bold' "'Bold'"
 # 맨 앞 창 조회(user32)는 아래 가짜 FgPid 로
 Patch 'function FgPid {' 'function FgPid_real {'
 $copy = Join-Path $work 'game-test.ps1'
 [IO.File]::WriteAllText($copy, $src, (New-Object System.Text.UTF8Encoding($true)))
-if ($Scenario -ne 'nopm') { [IO.File]::WriteAllBytes((Join-Path $work 'PresentMon-2.6.1-x64.exe'), [byte[]](1..10)) }
+if ($base -ne 'nopm') { [IO.File]::WriteAllBytes((Join-Path $work 'PresentMon-2.6.1-x64.exe'), [byte[]](1..10)) }
 
 $env:TEMP = Join-Path $work 'temp'; $env:HOME = Join-Path $work 'home'; $env:CLIP_OUT = Join-Path $work 'clip.txt'
 $env:PATH = $bin + ':' + $env:PATH; Remove-Item Env:PCB_BAT -ErrorAction SilentlyContinue
 # 게임 프로세스 대신 잠자는 프로세스(그래픽 사용률·게임 서버 연결·맨 앞 창의 주인으로 씀)
 $game = [Diagnostics.Process]::Start('sleep', '600')
-$global:gtsimPid = $game.Id; $global:gtsimScenario = $Scenario; $global:gtsimFg = 0; $global:gtsimProcs = New-Object System.Collections.ArrayList
+$global:gtsimPid = $game.Id; $global:gtsimScenario = $base; $global:gtsimFg = 0; $global:gtsimProcs = New-Object System.Collections.ArrayList
 
 # 모의 함수는 game-test.ps1 의 스크립트 범위에서 불리므로 $global: 로만 상태를 씀
 function FgPid {
@@ -95,6 +98,6 @@ $res = Get-ChildItem (Join-Path $work 'home/Desktop') -Filter 'game-seat-7-*.txt
 $o = $null; $codeLen = 0
 if ($res) { $txt = [IO.File]::ReadAllText($res.FullName).Trim(); $codeLen = $txt.Length; $o = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($txt.Substring(9))) | ConvertFrom-Json }
 $clip = ''; if (Test-Path $env:CLIP_OUT) { $clip = ([IO.File]::ReadAllText($env:CLIP_OUT)).Trim() }
-$outObj = [pscustomobject]@{ scenario = $Scenario; exit = $exitCode; secs = [math]::Round($sw.Elapsed.TotalSeconds, 1); work = $work; resultFile = [bool]$res; codeLen = $codeLen; clipSame = ($clip -and $res -and $clip -eq $txt); console = ([IO.File]::ReadAllText($con)); json = $o }
+$outObj = [pscustomobject]@{ scenario = $Scenario; exit = $exitCode; secs = [math]::Round($sw.Elapsed.TotalSeconds, 1); work = $work; resultFile = [bool]$res; fast = [bool]('PcbPm' -as [type]); codeLen = $codeLen; clipSame = ($clip -and $res -and $clip -eq $txt); console = ([IO.File]::ReadAllText($con)); json = $o }
 $js = $outObj | ConvertTo-Json -Depth 10
 if ($Out) { [IO.File]::WriteAllText($Out, $js) } else { $js }

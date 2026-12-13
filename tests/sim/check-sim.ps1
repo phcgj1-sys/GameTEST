@@ -4,7 +4,8 @@ param([int]$Seconds = 20, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 if (-not ($IsLinux -or $IsMacOS)) { 'skip 모의 실행(리눅스·맥 pwsh 전용)'; exit 0 }
 if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) { 'skip 모의 실행(python3 없음)'; exit 0 }
-$all = @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv')
+# -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 방식과 결과가 똑같아야 함)
+$all = @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'basic-ps', 'copyvsync-ps', 'pause-ps')
 $scen = @($all | Where-Object { -not $Only.Count -or $Only -contains $_ })
 $pw = (Get-Process -Id $PID).Path
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('gtcheck_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -46,17 +47,19 @@ foreach ($r in $runs) {
   Expect ($j.kind -eq 'game' -and $j.seat -eq 7 -and $j.durationS -eq $Seconds) '종류·좌석·측정 시간'
   Expect (@($j.tl.cpu).Count -eq $Seconds) ('CPU 시간축 {0}칸 (실제 {1})' -f $Seconds, @($j.tl.cpu).Count)
   Expect ($x.console -notmatch 'Exception|오류가 발생|is not recognized') '콘솔에 예외 없음'
-  $hasFps = $r.s -in @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'nonv')
+  $base = $r.s -replace '-ps$', ''
+  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'nonv')
   if ($hasFps) {
     Expect ($null -ne $j.fps) 'FPS 측정됨'
     Expect (Between @($j.tl.fps).Count ($Seconds - 2) ($Seconds + 1)) ('FPS 시간축 {0}±2칸 (실제 {1})' -f $Seconds, @($j.tl.fps).Count)
     Expect ($j.app -eq 'TslGame.exe') ('게임 이름 TslGame.exe (실제 {0})' -f $j.app)
     Expect ($j.ping.gsHost -eq '203.0.113.10') '게임 서버 연결 찾음'
+    Expect ($x.fast -eq ($base -eq $r.s)) ('계산 방식: {0}' -f $(if ($x.fast) { 'C#' } else { 'PowerShell' }))
   } else {
     Expect ($null -eq $j.fps) 'FPS 없음'
-    if ($r.s -ne 'pmexit') { Expect ($j.pmUsed -eq $false) 'PresentMon 사용 안 함 표시' }
+    if ($base -ne 'pmexit') { Expect ($j.pmUsed -eq $false) 'PresentMon 사용 안 함 표시' }
   }
-  switch ($r.s) {
+  switch ($base) {
     'basic' {
       Expect (Between $j.fps.avg 135 146) ('평균 fps 135~146 (실제 {0})' -f $j.fps.avg)
       Expect ($j.fps.stutters -eq 3) ('끊김 3번 (실제 {0})' -f $j.fps.stutters)
@@ -107,6 +110,17 @@ foreach ($r in $runs) {
       Expect ($j.gpu.utilAvg -ge 90) ('그래픽 사용률은 성능 카운터로 (실제 {0})' -f $j.gpu.utilAvg)
     }
   }
+}
+# C# 방식과 PowerShell 방식의 결과가 똑같은지(프레임에서 나온 값 전부)
+foreach ($r in @($runs | Where-Object { $_.s -match '-ps$' })) {
+  $b = $r.s -replace '-ps$', ''
+  $pa = Join-Path $tmp ($b + '.json'); $pb = $r.out
+  if (-not (Test-Path $pa) -or -not (Test-Path $pb)) { continue }
+  $ja = (Get-Content -Raw $pa | ConvertFrom-Json).json; $jb = (Get-Content -Raw $pb | ConvertFrom-Json).json
+  $pick = { param($j) [ordered]@{ fps = $j.fps; present = $j.present; latency = $j.latency; gpuBusyPct = $j.gpuBusyPct; cpuBusyPct = $j.cpuBusyPct; tlFps = $j.tl.fps; tlFt = $j.tl.ftMax } | ConvertTo-Json -Depth 6 -Compress }
+  $sa = & $pick $ja; $sb = & $pick $jb
+  Write-Output ('[{0} = {1}]' -f $b, $r.s)
+  Expect ($sa -eq $sb) ('C# 계산과 PowerShell 계산 결과가 같음' + $(if ($sa -ne $sb) { ': ' + $sa.Substring(0, [math]::Min(300, $sa.Length)) + ' <> ' + $sb.Substring(0, [math]::Min(300, $sb.Length)) } else { '' }))
 }
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail) { Write-Output ('모의 실행 {0}개 실패' -f $fail); exit 1 }
