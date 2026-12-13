@@ -1,5 +1,5 @@
 // PC방 게임 점검 — 오프라인용 서비스 워커. 파일을 바꾸면 VERSION을 올리세요.
-const VERSION = 'pcbang-v12';
+const VERSION = 'pcbang-v13';
 const FILES = ['./', './index.html', './app.js', './data.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './pc-check.ps1', './pc-check.bat', './game-test.ps1', './game-test.bat'];
 self.addEventListener('install', e => {
   // 브라우저 HTTP 캐시를 거치지 않고 서버에서 새로 받아 저장(옛 app.js 가 새 VERSION 캐시에 들어가지 않게)

@@ -380,6 +380,172 @@ try { if (-not ('PcbPm' -as [type])) { Add-Type -TypeDefinition $pmSrc -IgnoreWa
 $pmFast = $csOk -and -not $env:PCB_PM_PS
 function Bind($p) { if ($csOk -and $p) { try { [void][PcbJob]::Add($p.Handle) } catch {} } }
 
+# ---------- 게임 중 화면 모드(해상도·주사율) ----------
+# 전체 화면 게임은 자기 해상도·주사율로 화면 모드를 바꿈(바탕 화면은 144Hz인데 게임은 60Hz 등) → 측정 중에 실제 화면 모드를 읽음.
+# 측정 중에는 지금 모드만 읽고(가벼움), 모니터가 지원하는 모드 목록(그래픽 드라이버 조회)은 측정이 끝난 뒤 읽음
+# 형식 이름은 pc-check.ps1 의 PcbDisp 와 다르게(한 PowerShell 창에서 두 프로그램을 차례로 돌려도 서로 안 깨지게)
+$dispSrc = @'
+using System;
+using System.Runtime.InteropServices;
+public static class PcbDispGt {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DISPLAY_DEVICE {
+    public int cb;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+    public int StateFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra; public int dmFields;
+    public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+    public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+    public int dmDisplayFlags; public int dmDisplayFrequency;
+    public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType;
+    public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct MONITORINFOEX {
+    public int cbSize; public RECT rcMonitor; public RECT rcWork; public int dwFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+  }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+  [DllImport("user32.dll")]
+  static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]
+  static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+  // 주 모니터의 장치 이름(바탕 화면에 붙어 있고 미러링 장치가 아닌 주 디스플레이)
+  public static string Primary() {
+    for (uint i = 0; i < 16; i++) {
+      DISPLAY_DEVICE a = new DISPLAY_DEVICE(); a.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+      if (!EnumDisplayDevices(null, i, ref a, 0)) break;
+      if ((a.StateFlags & 1) != 0 && (a.StateFlags & 8) == 0 && (a.StateFlags & 4) != 0) return a.DeviceName ?? "";
+    }
+    return "";
+  }
+  // 맨 앞 창(게임)이 떠 있는 모니터의 장치 이름(듀얼 모니터면 주 모니터가 아닐 수 있음), 모르면 ""
+  public static string Fg() {
+    IntPtr w = GetForegroundWindow(); if (w == IntPtr.Zero) return "";
+    IntPtr m = MonitorFromWindow(w, 2); if (m == IntPtr.Zero) return "";
+    MONITORINFOEX mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+    if (!GetMonitorInfo(m, ref mi)) return "";
+    return mi.szDevice ?? "";
+  }
+  static string Mode(string dev, int n) {
+    DEVMODE c = new DEVMODE(); c.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+    if (!EnumDisplaySettings(dev, n, ref c)) return "";
+    return c.dmPelsWidth.ToString() + "|" + c.dmPelsHeight.ToString() + "|" + c.dmDisplayFrequency.ToString();
+  }
+  // 지금 화면 모드(전체 화면 게임이 바꾼 모드 포함): 가로|세로|주사율
+  public static string Cur(string dev) { return Mode(dev, -1); }
+  // 바탕 화면 모드(윈도우 디스플레이 설정에 저장된 값 - 전체 화면 게임이 잠깐 바꾼 모드가 아님)
+  public static string Reg(string dev) { return Mode(dev, -2); }
+  // 그 해상도에서 되는 최고 주사율|어느 해상도에서든 최고 주사율
+  public static string MaxAt(string dev, int w, int h) {
+    int maxRes = 0, maxAny = 0;
+    for (int m = 0; m < 5000; m++) {
+      DEVMODE d = new DEVMODE(); d.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+      if (!EnumDisplaySettings(dev, m, ref d)) break;
+      int f = d.dmDisplayFrequency;
+      if (f <= 1 || f > 1000) continue;
+      if (f > maxAny) maxAny = f;
+      if (d.dmPelsWidth == w && d.dmPelsHeight == h && f > maxRes) maxRes = f;
+    }
+    return maxRes.ToString() + "|" + maxAny.ToString();
+  }
+}
+'@
+$dispDev = $null
+try { if (-not ('PcbDispGt' -as [type])) { Add-Type -TypeDefinition $dispSrc -IgnoreWarnings -ErrorAction Stop }; $dispDev = [string][PcbDispGt]::Primary(); if (-not $dispDev) { $dispDev = $null } } catch { $dispDev = $null }
+function DispParse($s) { $f = ([string]$s) -split '\|'; if ($f.Count -ge 3 -and [int]$f[0] -gt 0 -and [int]$f[2] -gt 1 -and [int]$f[2] -le 1000) { return @{ w = [int]$f[0]; h = [int]$f[1]; hz = [int]$f[2] } }; return $null }
+# 지금 화면 모드 @{ w; h; hz; dev } - 맨 앞 창(게임)이 있는 모니터(모르면 주 모니터), 못 읽으면 $null
+function DispCur {
+  if (-not $dispDev) { return $null }
+  # 맨 앞 창의 모니터를 못 찾거나 그 모니터의 모드를 못 읽으면 주 모니터로
+  $d = $null; try { $d = [string][PcbDispGt]::Fg() } catch { $d = $null }
+  $devs = @($dispDev); if ($d -and $d -ne $dispDev) { $devs = @($d, $dispDev) }
+  foreach ($x in $devs) { try { $m = DispParse ([PcbDispGt]::Cur($x)); if ($m) { $m.dev = $x; return $m } } catch {} }
+  return $null
+}
+# 바탕 화면 모드(디스플레이 설정에 저장된 값) @{ w; h; hz }, 못 읽으면 $null
+function DispReg($dev) {
+  if (-not $dev) { $dev = $dispDev }; if (-not $dev) { return $null }
+  try { return (DispParse ([PcbDispGt]::Reg($dev))) } catch {}
+  return $null
+}
+# 그 해상도에서 되는 최고 주사율(res)·어느 해상도에서든 최고 주사율(any), 못 읽으면 $null
+function DispMax($w, $h, $dev) {
+  if (-not $dev) { $dev = $dispDev }; if (-not $dev) { return $null }
+  try { $f = ([string][PcbDispGt]::MaxAt($dev, [int]$w, [int]$h)) -split '\|'; if ($f.Count -ge 2) { return @{ res = [int]$f[0]; any = [int]$f[1] } } } catch {}
+  return $null
+}
+# 측정 전(아직 바탕 화면일 때) 화면 모드: 저장된 바탕 화면 모드를 못 읽으면 대신 씀
+$dispStart = DispCur
+
+# ---------- 측정 중 함께 돈 프로그램 ----------
+# 측정 직전·직후의 프로세스별 누적 CPU 시간(성능 카운터)으로 측정 동안 CPU를 쓴 프로그램을 찾음.
+# 관리자 권한이면 서비스·SYSTEM 프로그램(백신 검사·윈도우 업데이트)도 보이고, 프로그램을 하나씩 열지 않아 보호된 프로세스도 잼 (pc-check 와 같은 방식)
+function ProcRaw {
+  $m = @{}; $ts = 0.0
+  foreach ($r in @(Get-CimInstance Win32_PerfRawData_PerfProc_Process -OperationTimeoutSec 4 -ErrorAction Stop)) {
+    $id = [int]$r.IDProcess
+    if ($id -le 0 -or $id -eq $PID -or $r.Name -eq '_Total' -or $r.Name -eq 'Idle') { continue }
+    $t = [double]$r.Timestamp_Sys100NS; if ($t -gt $ts) { $ts = $t }
+    # 같은 이름 여러 개는 'chrome#1', 레지스트리 ProcessNameFormat=2 인 PC 는 'chrome_1234' 로 나옴 → 이름만
+    $m[$id] = @([double]$r.PercentProcessorTime, ((([string]$r.Name) -replace '#\d+$', '') -replace ('_' + $id + '$'), ''))
+  }
+  return @{ m = $m; ts = $ts }
+}
+# 성능 카운터를 못 읽는 PC(카운터가 꺼졌거나 망가짐)를 위해 프로세스 목록(Get-Process)으로도 기록(pc-check 와 같은 대체 방법):
+#  이때는 열 수 없는 프로그램(보호된 백신·다른 계정 프로그램)이 빠질 수 있음. 누적 CPU 시간(초)을 성능 카운터처럼 100ns 단위로
+function ProcGp {
+  $m = @{}
+  foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+    try { $id = [int]$p.Id; if ($id -gt 0 -and $id -ne $PID -and $null -ne $p.CPU) { $m[$id] = @(([double]$p.CPU * 1e7), [string]$p.ProcessName) } } catch {}
+  }
+  # 시각은 시스템 시계(시간 동기화로 바뀔 수 있음) 대신 Stopwatch 로, 100ns 단위
+  return @{ m = $m; ts = [double][System.Diagnostics.Stopwatch]::GetTimestamp() * 1e7 / [System.Diagnostics.Stopwatch]::Frequency; gp = $true }
+}
+# 윈도우 자체·이 프로그램이 쓰는 것(측정 도구·성능 카운터 조회)은 뺌
+$bgSkipRx = '^(System|Registry|Memory Compression|Secure System|smss|csrss|wininit|winlogon|services|lsass|LsaIso|svchost|dwm|fontdrvhost|audiodg|conhost|WmiPrvSE|WmiApSrv|powershell|pwsh|cmd|PresentMon.*|nvidia-smi|Idle|sihost|ctfmon|taskhostw|RuntimeBroker|dllhost|SecurityHealthService|spoolsv)$'
+# 안티치트(게임에 필요): 목록에는 보여 주되 끄라고 하지 않음. 게임가드(GameMon64.des)·넥슨 게임 보안(BlackCipher64.aes)은
+# 실행 파일 확장자가 .exe 가 아니라 프로세스 이름에 확장자가 남음 → 확장자를 뗀 이름으로 맞춤(BgAdd)
+$bgAcRx = '^(vgc|vgtray|BEService|BEService_x64|EasyAntiCheat|EasyAntiCheat_EOS|GameMon|GameMon64|GameGuard|BlackCipher|BlackCipher64|BlackXchg|BlackXchg64|NGClient|NGClient64)$'
+# 알려진 프로그램은 쉬운 이름을 붙임
+$bgLabels = [ordered]@{
+  '^(MsMpEng|MpDefenderCoreService|NisSrv|MpCmdRun)$' = 'Windows 보안 검사'
+  '^(TiWorker|TrustedInstaller|wuauclt|MoUsoCoreWorker|UsoClient|WaaSMedicAgent|SIHClient)$' = 'Windows 업데이트'
+  '^(SearchIndexer|SearchProtocolHost|SearchFilterHost)$' = 'Windows 검색 색인'
+  '^(chrome|msedge|whale|firefox|opera|brave)$' = '웹 브라우저'
+  '^KakaoTalk$' = '카카오톡'
+  '^Discord$' = '디스코드'
+  '^(obs64|obs32|PRISMLiveStudio|XSplit.*|bdcam|Bandicam)$' = '녹화·방송'
+  '^(nvcontainer|NVIDIA Share|NVIDIA Overlay|NVIDIA app|nvsphelper64)$' = 'NVIDIA 앱 오버레이·녹화'
+  '^(steamwebhelper|steam)$' = '스팀'
+  '^(EpicGamesLauncher|EpicWebHelper)$' = '에픽 게임즈 런처'
+  '^(LeagueClient|LeagueClientUx|LeagueClientUxRender|RiotClientServices|RiotClientUx|RiotClientUxRender)$' = '라이엇 클라이언트'
+  '^OneDrive$' = '원드라이브 동기화'
+  '^(xmrig|nicehash.*|t-rex|lolMiner|PhoenixMiner|nbminer|gminer)$' = '채굴 프로그램 의심'
+  '^(wallpaper32|wallpaper64|Lively)$' = '움직이는 배경화면'
+  '^(vgc|vgtray)$' = '라이엇 뱅가드 안티치트'
+  '^(BEService|BEService_x64)$' = '배틀아이 안티치트'
+  '^(EasyAntiCheat|EasyAntiCheat_EOS)$' = 'EAC 안티치트'
+  '^(GameMon|GameMon64|GameGuard)$' = '게임가드 안티치트'
+  '^(BlackCipher|BlackCipher64|BlackXchg|BlackXchg64|NGClient|NGClient64)$' = '넥슨 게임 보안 안티치트'
+}
+
 # ---------- PresentMon 결과 계산(PowerShell, C# 과 같은 계산) ----------
 function NewAgg { return @{ gb = 0.0; gbn = 0; cb = 0.0; cbn = 0; modes = @{}; sync = 0; syncN = 0; tear = 0; tearN = 0; drop = 0; dispN = 0; lat = (New-Object System.Collections.Generic.List[double]); ae = 0.0; aen = 0 } }
 function PmReadPs($path, $qpc0, $qpcF, $seconds) {
@@ -718,7 +884,7 @@ try {
   if ($pm -and $pmStdout) { StartPM }
   # 성능 카운터 첫 조회는 몇 초 걸릴 수 있어 대기 시간 동안 따로 미리 해 둠(창이 멈추지 않게)
   $warm = $null; $warmH = $null
-  try { $warm = [powershell]::Create(); [void]$warm.AddScript('try { $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor; $null = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE ''%engtype_3D%''" } catch {}'); $warmH = $warm.BeginInvoke() } catch { $warm = $null }
+  try { $warm = [powershell]::Create(); [void]$warm.AddScript('try { $null = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor; $null = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE ''%engtype_3D%''"; $null = Get-CimInstance Win32_PerfRawData_PerfProc_Process } catch {}'); $warmH = $warm.BeginInvoke() } catch { $warm = $null }
 
   # ---------- 대기 ----------
   $script:stage = 'count'
@@ -740,6 +906,9 @@ try {
     Bail
   }
   if ($warm) { $w = [System.Diagnostics.Stopwatch]::StartNew(); while (-not $warmH.IsCompleted -and $w.Elapsed.TotalSeconds -lt 10) { Pump 100; Bail }; if ($warmH.IsCompleted) { try { $warm.Dispose() } catch {} } }
+  # 측정 동안 CPU를 쓴 다른 프로그램을 찾으려고 측정 직전의 프로세스별 CPU 시간을 기록
+  $procA = $null; try { $procA = ProcRaw; if (-not $procA.m.Count -or $procA.ts -le 0) { $procA = $null } } catch { $procA = $null }
+  $procGA = $null; try { $procGA = ProcGp; if (-not $procGA.m.Count) { $procGA = $null } } catch { $procGA = $null }
 
   # ---------- 측정 ----------
   $script:stage = 'measure'
@@ -755,6 +924,8 @@ try {
   }
   $tl = New-Object System.Collections.ArrayList
   $gpuByPid = @{}
+  # 영상 인코더(녹화·방송)를 쓴 프로그램별 사용률 합, 게임 중 화면 모드 읽은 값
+  $encByPid = @{}; $dispRd = New-Object System.Collections.ArrayList
   $gameSrv = $null
   $pingGw = New-Object System.Net.NetworkInformation.Ping; $pingEx = New-Object System.Net.NetworkInformation.Ping; $pingGs = New-Object System.Net.NetworkInformation.Ping
   $qpc0 = [System.Diagnostics.Stopwatch]::GetTimestamp()
@@ -767,6 +938,8 @@ try {
     try { $pgEx = $pingEx.SendPingAsync($extHost, 900) } catch {}
     try { if ($gameSrv) { $pgGs = $pingGs.SendPingAsync($gameSrv, 900) } } catch {}
     $smp = [ordered]@{ t = [math]::Round($swAll.Elapsed.TotalSeconds, 1); cpu = $null; core = $null; gpu = $null; mem = $null; gw = $null; ext = $null; gs = $null; clk = $null; fg = (FgPid) }
+    # 게임 중 화면 모드: 5초마다(지금 모드만 읽어 가벼움). 그때 맨 앞 창의 주인과 같이 기록해 게임 화면일 때 읽은 값을 고름
+    if (($sec % 5) -eq 4) { $dm = DispCur; if ($dm) { $dm.fg = $smp.fg; [void]$dispRd.Add($dm) } }
     try {
       $cp = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -OperationTimeoutSec 2)
       $tot = $cp | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
@@ -775,10 +948,12 @@ try {
       if ($cores.Count) { $smp.core = ($cores | Measure-Object -Maximum).Maximum }
     } catch {}
     try {
-      $eng = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%'" -OperationTimeoutSec 2)
+      $eng = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D%' OR Name LIKE '%engtype_VideoEncode%'" -OperationTimeoutSec 2)
       $byEng = @{}
       foreach ($e in $eng) {
         $u = [double]$e.UtilizationPercentage
+        # 영상 인코더(녹화·방송: 인스턴트 리플레이·OBS·디스코드 방송)는 프로그램별로 따로 모음(그래픽 사용률·게임 찾기에는 안 씀)
+        if ($e.Name -match 'engtype_VideoEncode') { if ($u -gt 0 -and $e.Name -match '^pid_(\d+)_') { $k = [int]$matches[1]; if ($encByPid.ContainsKey($k)) { $encByPid[$k] += $u } else { $encByPid[$k] = $u } }; continue }
         $ek = ($e.Name -replace '^pid_\d+_', ''); if ($byEng.ContainsKey($ek)) { $byEng[$ek] += $u } else { $byEng[$ek] = $u }
         if ($u -gt 0 -and $e.Name -match '^pid_(\d+)_') { $k = [int]$matches[1]; if ($gpuByPid.ContainsKey($k)) { $gpuByPid[$k] += $u } else { $gpuByPid[$k] = $u } }
       }
@@ -832,6 +1007,10 @@ try {
     exit 0
   }
   $script:stage = 'post'
+  # 측정 직후 프로세스별 CPU 시간(측정 직전 값과의 차이 = 측정 동안 쓴 양)
+  $procB = $null; if ($procA) { try { $procB = ProcRaw; if (-not $procB.m.Count -or $procB.ts -le $procA.ts) { $procB = $null } } catch { $procB = $null } }
+  # 성능 카운터를 직전·직후 중 한 번이라도 못 읽었으면 프로세스 목록으로(측정 직전에 같이 기록해 둔 것과 비교)
+  if (-not $procB -and $procGA) { $procA = $procGA; try { $procB = ProcGp; if (-not $procB.m.Count) { $procB = $null } } catch { $procB = $null } }
   if ($gui -and $script:pCancel) { try { $script:pCancel.Enabled = $false; $script:pCancel.Text = '정리 중' } catch {} }
   try { [Console]::Beep(660, 200); [Console]::Beep(990, 300) } catch {}
   Say '측정 끝. 결과를 정리하는 중...' Yellow
@@ -874,7 +1053,7 @@ try {
 } catch {}
 
 # ---------- PresentMon 결과 해석 ----------
-$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmPid = $null; $pmCalc = $null
+$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmPid = $null; $pmCalc = $null; $byApp = $null; $pick = $null; $tsAbs = $false
 if ($pmProc) {
   if ($gui) { SetProgress '측정 끝 - FPS 기록 계산 중...' 100 '' }
   $len = 0; try { $len = (Get-Item -LiteralPath $pmCsv -ErrorAction Stop).Length } catch {}
@@ -1007,6 +1186,93 @@ if ($gameIds.Count) {
   $uwp = @{}; foreach ($q in @($fgK | ForEach-Object { $_.fg } | Select-Object -Unique)) { try { if ((Get-Process -Id $q -ErrorAction Stop).ProcessName -eq 'ApplicationFrameHost') { $uwp[$q] = 1 } } catch {} }
   if ($fgK.Count) { $awayS = @($fgK | Where-Object { $gameIds -notcontains $_.fg -and -not $uwp.ContainsKey($_.fg) }).Count }
 }
+# 게임을 못 찾았으면(그래픽 엔진 성능 카운터·PresentMon 둘 다 없는 PC) 측정 시간의 절반 넘게 맨 앞에 있던 창의 프로그램을 게임으로 봄
+#  (게임 자신을 '함께 돈 프로그램'으로 잘못 알리지 않게. 이 프로그램 창과 브라우저·런처처럼 게임이 아닌 것은 빼고)
+if (-not $gameIds.Count) {
+  try {
+    $fgTop = @($tl | Where-Object { $_.fg -and $_.fg -ne $PID } | Group-Object { [int]$_.fg } | Sort-Object Count -Descending)
+    if ($fgTop.Count -and $fgTop[0].Count * 2 -ge $tl.Count) {
+      $fgId = [int]$fgTop[0].Name; $fgPn = (Get-Process -Id $fgId -ErrorAction Stop).ProcessName
+      if ($fgPn -and $fgPn -notmatch $skipRx) { $gameIds = @($fgId); $gameExe = $fgPn + '.exe' }
+    }
+  } catch {}
+}
+# 게임 중 화면 모드: 게임 창이 맨 앞일 때 읽은 값 중 가장 많이 나온 것(맨 앞 창을 모르면 전부 중에서, 같은 횟수면 낮은 주사율).
+# 그 해상도에서 모니터가 지원하는 최고 주사율과 비교(못 찾으면 어느 해상도에서든 최고 - pc-check 와 같은 기준)
+$hzMaxRes = $null; $hzMaxAny = $null; $hzTop = $null; $hzDesk = $null; $deskW = $null; $deskH = $null
+try {
+  $rdG = @($dispRd | Where-Object { $gameIds -contains $_.fg }); if (-not $rdG.Count) { $rdG = @($dispRd) }
+  if ($rdG.Count) {
+    $grp = @($rdG | Group-Object { '{0}x{1}@{2}' -f $_.w, $_.h, $_.hz } | Sort-Object @{ Expression = { $_.Count }; Descending = $true }, @{ Expression = { [int]$_.Group[0].hz }; Descending = $false })
+    $dm = $grp[0].Group[0]
+    $hz = [int]$dm.hz; $resW = [int]$dm.w; $resH = [int]$dm.h
+    $mx = DispMax $resW $resH $dm.dev
+    if ($mx) { if ($mx.res -gt 1) { $hzMaxRes = [int]$mx.res }; if ($mx.any -gt 1) { $hzMaxAny = [int]$mx.any } }
+    $hzTop = $(if ($hzMaxRes) { $hzMaxRes } else { $hzMaxAny })
+    # 같은 모니터의 바탕 화면 모드(저장된 설정, 못 읽으면 측정 전에 읽은 값): 창 모드 게임은 이 주사율을 따라감
+    $dk = DispReg $dm.dev
+    if (-not $dk -and $dispStart -and (-not $dm.dev -or -not $dispStart.dev -or $dispStart.dev -eq $dm.dev)) { $dk = $dispStart }
+    if ($dk) { $hzDesk = [int]$dk.hz; $deskW = [int]$dk.w; $deskH = [int]$dk.h }
+  }
+} catch {}
+# 측정 중 함께 돈 프로그램(이름별로 합침): CPU(측정 직전·직후 누적 CPU 시간 차이, 전체 CPU 대비 %),
+# 그래픽카드 영상 인코더(녹화·방송, 평균 사용률 %), 게임 말고 화면을 계속 그린 프로그램(PresentMon, 초당 그린 횟수)
+$bgMap = [ordered]@{}
+$gameNames = @(@($gameExe, $pmApp) | Where-Object { $_ } | ForEach-Object { (([string]$_) -replace '\.exe$', '').Trim().ToLowerInvariant() })
+function BgAdd($name, $k, $v) {
+  $n = (([string]$name) -replace '\.exe$', '').Trim()
+  # 이름 맞추기는 .des·.aes·.xem 확장자를 뗀 이름으로(보여 줄 때는 그대로)
+  $nb = $n -replace '\.(des|aes|xem)$', ''
+  if (-not $n -or $nb -match $bgSkipRx -or $gameNames -contains $nb.ToLowerInvariant()) { return }
+  if (-not $bgMap.Contains($n)) {
+    $o = [ordered]@{ name = $n }
+    foreach ($rx in $bgLabels.Keys) { if ($nb -match $rx) { $o.label = $bgLabels[$rx]; break } }
+    if ($nb -match $bgAcRx) { $o.ac = $true }
+    $bgMap[$n] = $o
+  }
+  $o = $bgMap[$n]; if ($o.Contains($k)) { $o[$k] = $o[$k] + $v } else { $o[$k] = $v }
+}
+try {
+  if ($gameIds.Count -and $procA -and $procB -and $procB.ts -gt $procA.ts) {
+    $dts = $procB.ts - $procA.ts; $lp = [Environment]::ProcessorCount; if (-not $lp) { $lp = 1 }
+    foreach ($id in @($procB.m.Keys)) {
+      if ($gameIds -contains $id) { continue }
+      # 측정 중에 새로 뜬 프로그램(직전 기록에 없거나 같은 번호를 다른 프로그램이 쓰던 경우)은 그 프로그램이 쓴 시간 전부
+      $b = $procB.m[$id]; $a0 = 0.0
+      if ($procA.m.ContainsKey($id) -and $procA.m[$id][1] -eq $b[1]) { $a0 = $procA.m[$id][0] }
+      $d = ($b[0] - $a0) / $dts
+      if ($d -gt 0) { BgAdd $b[1] 'cpu' ($d / $lp * 100) }
+    }
+  }
+} catch {}
+try {
+  $nS = [math]::Max(1, $tl.Count)
+  foreach ($k in @($encByPid.Keys)) {
+    if ($gameIds -contains [int]$k) { continue }
+    $nm = $null
+    if ($procB -and $procB.m.ContainsKey([int]$k)) { $nm = $procB.m[[int]$k][1] } else { try { $nm = (Get-Process -Id $k -ErrorAction Stop).ProcessName } catch {} }
+    if ($nm) { BgAdd $nm 'enc' ($encByPid[$k] / $nS) }
+  }
+} catch {}
+try {
+  if ($byApp -and $pick) {
+    foreach ($key in @($byApp.Keys)) {
+      if ($key -eq $pick) { continue }
+      $kp = $key -split '\|'; $kpid = 0; if ($kp.Count -ge 2) { [void][int]::TryParse($kp[1], [ref]$kpid) }
+      if ($kpid -and $gameIds -contains $kpid) { continue }
+      $e2 = $byApp[$key]; $nF = $(if ($tsAbs) { $e2.nw } else { $e2.ft.Count })
+      if ($nF -gt 0) { BgAdd $kp[0] 'fps' ($nF / [double]$Seconds) }
+    }
+  }
+} catch {}
+# 프로그램별 CPU 를 어떻게 셌는지: perf(성능 카운터) / proc(프로세스 목록 - 보호된 프로그램이 빠질 수 있음) / none(못 셈) / nogame(게임을 못 찾아 안 셈)
+$bgCpu = $(if (-not ($procA -and $procB -and $procB.ts -gt $procA.ts)) { 'none' } elseif (-not $gameIds.Count) { 'nogame' } elseif ($procB.gp) { 'proc' } else { 'perf' })
+$bgList = @()
+try {
+  foreach ($o in @($bgMap.Values)) { foreach ($k in @('cpu', 'enc', 'fps')) { if ($o.Contains($k)) { $o[$k] = R1 $o[$k] } } }
+  $bgList = @(@($bgMap.Values) | Where-Object { $_.cpu -ge 2 -or $_.enc -ge 2 -or $_.fps -ge 10 } | Sort-Object { -([double]$_.cpu + 2 * [double]$_.enc + [double]$_.fps / 3) } | Select-Object -First 8)
+} catch { $bgList = @() }
+function BgName($o) { if ($o.label) { return ('{0}({1})' -f $o.name, $o.label) }; return [string]$o.name }
 $verd = New-Object System.Collections.ArrayList
 $bottle = '판단 어려움'
 $gu = $gpu.utilAvg; $ca = Avg $coreA
@@ -1029,10 +1295,29 @@ if ($null -ne $gu) {
 }
 if ($null -ne $gpuBusyRatio) { if ($gpuBusyRatio -ge 90) { $bottle = '그래픽' } elseif ($gpuBusyRatio -lt 70 -and $bottle -eq '그래픽') { $bottle = 'CPU 또는 게임 엔진' } }
 if ($null -ne $gpuBusyRatio -and $null -ne $cpuBusyRatio -and $gpuBusyRatio -lt 75 -and $cpuBusyRatio -ge 85 -and -not $capAt) { $bottle = 'CPU' }
+# 게임 화면이 모니터 최고 주사율보다 낮게 나옴 (웹 앱 판정과 같은 기준):
+#  바탕 화면 주사율 자체가 낮음(창 모드 게임은 바탕 화면을 따라감) / 바탕 화면은 높은데 전체 화면 게임이 낮은 주사율로 바꿈 /
+#  게임 해상도(늘려 쓰는 4:3 등)에서는 모니터가 높은 주사율을 못 냄 / 바탕 화면과 같은 해상도인데 낮음(케이블·단자 한계)
+$hzTopWord = $(if ($hzMaxAny -and $hzTop -and $hzMaxAny -gt $hzTop) { '이 해상도 최고' } else { '모니터 최고' })
+if ($hz -and $hzTop -ge 100 -and $hz -le $hzTop - 10) {
+  if ($hzDesk -and $hzDesk -le $hz + 2) {
+    [void]$verd.Add(('바탕 화면 주사율이 {0}Hz로 되어 있음({2} {1}Hz) - 디스플레이 설정 → 고급 디스플레이 → 새로 고침 빈도를 {1}Hz로(창 모드 게임은 바탕 화면 주사율을 따라감, 노하드는 서버 이미지에서)' -f $hzDesk, $hzTop, $hzTopWord))
+  } else {
+    [void]$verd.Add(('게임 화면이 {0}Hz로 나옴({1}{4} {2}Hz) - 게임 옵션의 화면 주사율(새로 고침 빈도)을 가장 높게, NVIDIA 제어판 → 3D 설정 관리 → 선호하는 재생 빈도: 사용 가능한 최고 빈도{3}' -f $hz, $(if ($hzDesk) { '바탕 화면 {0}Hz, ' -f $hzDesk } else { '' }), $hzTop, $(if ($hzDesk) { '' } else { '(바탕 화면 주사율도 낮으면 디스플레이 설정에서 {0}Hz로)' -f $hzTop }), $hzTopWord))
+  }
+} elseif ($hz -and $hzMaxAny -ge 100 -and $hzMaxRes -gt 1 -and $hzMaxRes -lt 100 -and $hz -le $hzMaxAny - 10) {
+  if ($deskW -and $resW -eq $deskW -and $resH -eq $deskH) {
+    [void]$verd.Add(('바탕 화면과 같은 해상도 {0}x{1}에서 {2}Hz까지만 나옴(다른 해상도는 {3}Hz까지) - 케이블·단자 한계일 수 있음: DP 케이블로 그래픽카드 DP 단자에 연결(HDMI는 2.0 이상)' -f $resW, $resH, $hzMaxRes, $hzMaxAny))
+  } else {
+    [void]$verd.Add(('게임 해상도 {0}x{1}에서는 모니터가 {2}Hz까지만 나옴(모니터 최고 {3}Hz) - NVIDIA 제어판 → 바탕 화면 크기 및 위치 조정 → 크기 조정 모드: 전체 화면, 크기 조정 수행: GPU, "게임 및 프로그램에서 설정한 크기 조정 모드 무시" 체크 후 게임에서 {3}Hz 선택' -f $resW, $resH, $hzMaxRes, $hzMaxAny))
+  }
+}
+# 판정 문구의 주사율 이름: 측정 중 게임 화면 모드를 읽었으면 '게임 화면', 못 읽었으면(예전 방식) '모니터'
+$hzWord = $(if ($hzTop) { '게임 화면' } else { '모니터' })
 if ($fps) {
-  if ($hz -and $fps.avg -lt $hz * 0.9 -and -not $capAt) { [void]$verd.Add(('평균 {0}fps로 모니터 {1}Hz보다 낮음 (병목: {2})' -f $fps.avg, $hz, $bottle)) }
+  if ($hz -and $fps.avg -lt $hz * 0.9 -and -not $capAt) { [void]$verd.Add(('평균 {0}fps로 {3} {1}Hz보다 낮음 (병목: {2})' -f $fps.avg, $hz, $bottle, $hzWord)) }
   # 60~165 에 묶이고 모니터가 더 빠르면 보통 게임 옵션의 FPS 제한·수직 동기화 설정 (200·240·300 은 게임 엔진 상한인 경우가 많아 알리지 않음)
-  if ($capAt -and $hz -and $capAt -lt $hz * 0.9 -and $capAt -le 165) { [void]$verd.Add(('FPS가 {0}에 묶여 있음(모니터 {1}Hz) - 게임 옵션의 FPS 제한·수직 동기화, 그래픽 드라이버의 최대 프레임 속도 설정 확인' -f $capAt, $hz)) }
+  if ($capAt -and $hz -and $capAt -lt $hz * 0.9 -and $capAt -le 165) { [void]$verd.Add(('FPS가 {0}에 묶여 있음({2} {1}Hz) - 게임 옵션의 FPS 제한·수직 동기화, 그래픽 드라이버의 최대 프레임 속도 설정 확인' -f $capAt, $hz, $hzWord)) }
   if ($fps.stutterPerMin -ge 6) { [void]$verd.Add(('끊김(스터터) 분당 {0}회 - 저장 장치·백그라운드 프로그램·램 확인' -f $fps.stutterPerMin)) }
   if ($fps.low1 -lt $fps.avg * 0.5) { [void]$verd.Add(('1% 최저 {0}fps가 평균의 절반 미만 - 순간 프레임 급락' -f $fps.low1)) }
   if ($fps.stutterTimePct -ge 2 -and $fps.stutterPerMin -lt 6) { [void]$verd.Add(('끊긴 프레임이 전체 시간의 {0}% - 짧지만 큰 멈춤, 저장 장치·백그라운드 프로그램 확인' -f $fps.stutterTimePct)) }
@@ -1066,6 +1351,13 @@ if ($gpu.hwSlowPct -ge 5) { [void]$verd.Add(('그래픽카드 하드웨어 감�
 if ($gpu.vramUsedMax -and $gpu.vramTotal -and $gpu.vramUsedMax -ge $gpu.vramTotal * 0.95) { [void]$verd.Add(('그래픽 메모리(VRAM) 거의 가득 참 ({0}/{1}MB) - 텍스처 옵션 낮추기' -f $gpu.vramUsedMax, $gpu.vramTotal)) }
 if ($gpu.pcieWidth -and $gpu.pcieWidthMax -and $gpu.pcieWidth -lt $gpu.pcieWidthMax) { [void]$verd.Add(('그래픽카드 PCIe 연결 x{0} (최대 x{1}) - 슬롯을 끝까지 꽂았는지·라이저 케이블·메인보드 첫 번째 슬롯 확인' -f $gpu.pcieWidth, $gpu.pcieWidthMax)) }
 if ((Mx $memA) -ge 90) { [void]$verd.Add(('메모리 사용 최고 {0}% - 램 부족으로 끊김 가능' -f (Mx $memA))) }
+# 함께 돈 프로그램: 끄라고 하기보다 확인하라고(안티치트·PC방 관리 프로그램은 필요)
+$bgC = @($bgList | Where-Object { $_.cpu -ge 10 -and -not $_.ac })
+if ($bgC.Count) { [void]$verd.Add(('측정 중 다른 프로그램이 CPU를 많이 씀: {0} - 게임과 상관없는 프로그램이면 끄거나 시작 프로그램에서 빼세요(안티치트·PC방 관리 프로그램은 그대로)' -f (($bgC | Select-Object -First 3 | ForEach-Object { '{0} {1}%' -f (BgName $_), $_.cpu }) -join ', '))) }
+$bgE = @($bgList | Where-Object { $_.enc -ge 3 })
+if ($bgE.Count) { [void]$verd.Add(('그래픽카드 영상 인코더(녹화·방송)를 쓰는 프로그램: {0} - NVIDIA 앱의 인스턴트 리플레이·녹화, 디스코드·OBS 방송을 끄세요' -f (($bgE | Select-Object -First 3 | ForEach-Object { '{0} {1}%' -f (BgName $_), $_.enc }) -join ', '))) }
+$bgF = @($bgList | Where-Object { $_.fps -ge 20 })
+if ($bgF.Count) { [void]$verd.Add(('게임 말고 화면을 계속 그린 프로그램: {0} - 영상·광고·움직이는 배경화면이면 끄세요' -f (($bgF | Select-Object -First 3 | ForEach-Object { '{0} 약 {1}fps' -f (BgName $_), [math]::Round($_.fps) }) -join ', '))) }
 # 응답이 하나도 없으면(100% 손실) 핑 차단이거나 연결 끊김 → 불안정과 구분
 # 120번 넘게 재므로 한 번 손실(1% 미만)은 공유기 특성일 수 있어 제외 (웹 판정과 같음)
 if ($ping.gw -and $ping.gw.loss -ge 100) { [void]$verd.Add('게임 중 게이트웨이 핑 응답 없음 - 공유기·스위치가 핑을 막았거나 연결 문제(게임이 정상이면 핑 차단)') }
@@ -1077,7 +1369,8 @@ if (-not $verd.Count) { [void]$verd.Add('측정 중 눈에 띄는 문제가 없�
 $result = [ordered]@{
   v = 1; kind = 'game'; seat = $seatVal; computer = $computer; time = $stamp.ToString('yyyy-MM-dd HH:mm'); durationS = $Seconds
   app = $(if ($pmApp) { $pmApp } else { $gameExe }); admin = $isAdmin; pmUsed = [bool]$pmProc; pmNote = $pmNote; awayS = $awayS; pmMode = $(if ($pmProc) { if ($pmStdout) { 'live' } else { 'file' } } else { $null }); pmCalc = $pmCalc
-  cpuName = $cpuName; gpuName = $gpuName; ramGB = $ramGB; hz = $hz; resW = $resW; resH = $resH
+  cpuName = $cpuName; gpuName = $gpuName; ramGB = $ramGB; hz = $hz; resW = $resW; resH = $resH; hzMax = $hzTop; hzMaxAny = $hzMaxAny; hzDesk = $hzDesk; deskW = $deskW; deskH = $deskH
+  bg = [object[]]$bgList; bgCpu = $bgCpu
   fps = $fps; gpuBusyPct = $gpuBusyRatio; cpuBusyPct = $cpuBusyRatio; present = $present; latency = $latency; bottleneck = $bottle
   cpu = [ordered]@{ avg = (Avg $cpuA); max = (Mx $cpuA); coreAvg = (Avg $coreA); coreMax = (Mx $coreA); clockStart = $clkStart; clockEnd = $clkEnd }
   gpu = $gpu; mem = [ordered]@{ avg = (Avg $memA); max = (Mx $memA) }; ping = $ping
@@ -1088,7 +1381,7 @@ $result = [ordered]@{
 $script:capture = $true
 Say ''
 Say '==============================================' Cyan
-Say ('  게임: {0}' -f $result.app)
+Say ('  게임: {0}' -f $(if ($result.app) { $result.app } else { '못 찾음(그래픽 사용량·FPS 측정 도구로 게임을 찾지 못함)' }))
 if ($fps) {
   Say ('  평균 {0}fps · 1% 최저 {1}fps · 0.1% 최저 {2}fps' -f $fps.avg, $fps.low1, $fps.low01) Green
   Say ('  프레임 시간 중간 {0}ms · 상위 1% {1}ms · 최대 {2}ms · 끊김 {3}회 (끊긴 시간 {4}%)' -f $fps.p50ms, $fps.p99ms, $fps.maxms, $fps.stutters, $fps.stutterTimePct)
@@ -1118,6 +1411,16 @@ function PingLine($label, $o) {
 PingLine '게이트웨이' $ping.gw
 PingLine '외부(KT DNS)' $ping.ext
 if ($gameSrv) { PingLine ('게임 서버({0})' -f $gameSrv) $ping.gs }
+if ($hzTop) {
+  # 늘려 쓰는 해상도처럼 그 해상도의 최고와 모니터 최고가 다르면 둘 다, 바탕 화면 주사율이 게임과 다르면 함께
+  $hzInfo = $(if ($hzMaxAny -and $hzMaxRes -and $hzMaxAny -gt $hzMaxRes) { '이 해상도 최고 {0}Hz · 모니터 최고 {1}Hz' -f $hzMaxRes, $hzMaxAny } else { '모니터 최고 {0}Hz' -f $hzTop })
+  if ($hzDesk -and $hzDesk -ne $hz) { $hzInfo += (' · 바탕 화면 {0}Hz' -f $hzDesk) }
+  Say ('  게임 화면: {0}x{1} {2}Hz ({3})' -f $resW, $resH, $hz, $hzInfo)
+}
+if ($bgList.Count) { Say ('  측정 중 함께 돈 프로그램: {0}' -f (($bgList | Select-Object -First 5 | ForEach-Object { $o = $_; $p = @(); if ($null -ne $o.cpu) { $p += ('CPU {0}%' -f $o.cpu) }; if ($null -ne $o.enc) { $p += ('영상 인코더 {0}%' -f $o.enc) }; if ($null -ne $o.fps) { $p += ('화면 {0}fps' -f [math]::Round($o.fps)) }; '{0} {1}' -f (BgName $o), ($p -join '·') }) -join ', ')) }
+if ($bgCpu -eq 'none') { Say '  프로그램별 CPU 사용량: 못 읽음(성능 카운터·프로세스 목록 모두 안 됨)' Yellow }
+elseif ($bgCpu -eq 'nogame') { Say '  프로그램별 CPU 사용량: 게임 프로그램을 못 찾아 세지 않았어요(게임 자신을 다른 프로그램으로 잘못 알리지 않게)' }
+elseif ($bgCpu -eq 'proc') { Say '  (프로그램별 CPU는 성능 카운터를 못 읽어 프로세스 목록으로 셌어요 - 백신처럼 보호된 프로그램은 빠질 수 있어요)' }
 Say ('  병목: {0}' -f $bottle)
 foreach ($v in $verd) { Say ('  - ' + $v) Yellow }
 

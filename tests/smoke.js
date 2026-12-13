@@ -455,6 +455,58 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     await pL.context().close();
   }
 
+  // 게임 중 화면 주사율(모니터 최고보다 낮으면 고칠 것)·측정 중 함께 돈 프로그램(표·판정, 안티치트는 끄라고 안 함, 이름은 글자로만)
+  {
+    const pH = await (await browser.newContext()).newPage(); pH.on('pageerror', e => errs.push(e.message));
+    await pH.goto(URL + '#game'); await pH.waitForTimeout(200);
+    const imp = async c => { await pH.evaluate(x => { document.querySelector('#gtPaste').value = x; document.querySelector('#gtImport').click(); }, c); await pH.waitForTimeout(250); };
+    const g = { v: 1, kind: 'game', seat: 8, time: '2026-12-13 16:01', app: 'TslGame.exe', hz: 60, hzMax: 144, hzMaxAny: 144, resW: 1920, resH: 1080, durationS: 60, fps: { avg: 60, low1: 55, stutters: 0, stutterPerMin: 0 }, present: { mode: 'Hardware: Independent Flip', vsync: true }, cpu: {}, gpu: { utilAvg: 40 }, tl: {} };
+    await imp('PCBANGG1:' + b64(g));
+    let d = await pH.innerText('#gtDetail');
+    ok(/고칠 것 게임 화면이 60Hz로 나옴 \(모니터 최고 144Hz\)/.test(d) && /게임 화면 \(모니터 최고 144Hz\)/.test(d) && !/FPS가 60에 묶여/.test(d), '실전 테스트: 게임 화면 60Hz(모니터 최고 144Hz)는 고칠 것, FPS 제한으로 따로 안 알림');
+    await imp('PCBANGG1:' + b64(Object.assign({}, g, { seat: 9, time: '2026-12-13 16:02', hz: 60, hzMax: 60, hzMaxAny: 144, resW: 1280, resH: 960 })));
+    d = await pH.innerText('#gtDetail');
+    ok(/게임 해상도 1280x960에서는 60Hz까지만 나옴 \(모니터 최고 144Hz\)/.test(d) && /게임 화면 \(이 해상도 최고 60Hz · 모니터 최고 144Hz\)/.test(d) && !/모니터 최고 60Hz/.test(d), '실전 테스트: 모니터 기본이 아닌 게임 해상도에서 주사율이 묶이면 안내(모니터 최고는 144Hz 로)');
+    await imp('PCBANGG1:' + b64(Object.assign({}, g, { seat: 10, time: '2026-12-13 16:03', hz: 144, hzMax: 144, fps: { avg: 120, low1: 40, stutters: 9, stutterPerMin: 9 }, present: { mode: 'Composed: Flip', vsync: false }, gpu: { utilAvg: 95 },
+      bg: [{ name: 'MsMpEng', label: 'Windows 보안 검사', cpu: 25 }, { name: 'NVIDIA Share', label: 'NVIDIA 앱 오버레이·녹화', cpu: 1, enc: 8 }, { name: 'chrome', label: '웹 브라우저', cpu: 6, fps: 30 }, { name: 'vgc', label: '라이엇 뱅가드 안티치트', ac: true, cpu: 12 }, { name: '<img src=x onerror=alert(1)>', label: '<img src=y onerror=alert(2)>', cpu: 15, enc: 5, fps: 40 }, 'junk', null] })));
+    d = await pH.innerText('#gtDetail');
+    const imgN = await pH.$$eval('#gtDetail img', x => x.length);
+    ok(/측정 중 함께 돈 프로그램/.test(d) && /확인 측정 중 다른 프로그램이 CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 25%/.test(d) && !/CPU를 많이 씀:[^\n]*vgc/.test(d)
+      && /확인 그래픽카드 영상 인코더\(녹화·방송\) 사용: NVIDIA Share\(NVIDIA 앱 오버레이·녹화\) 8%/.test(d) && /확인 게임 말고 화면을 계속 그린 프로그램: chrome\(웹 브라우저\) 약 30fps/.test(d)
+      && /측정 중 CPU를 쓴 다른 프로그램: MsMpEng\(Windows 보안 검사\) 25%, chrome\(웹 브라우저\) 6%/.test(d) && /<img src=x/.test(d) && /<img src=y/.test(d) && imgN === 0 && !/고칠 것 게임 화면이/.test(d),
+      '실전 테스트: 함께 돈 프로그램 표·CPU·녹화·화면 그리기 판정, 끊김 조언에 이름, 안티치트 제외, 이름·설명은 글자로만 (img ' + imgN + ')');
+    // 같은 결과를 매장 현황 좌석에 붙여도 좌석 보고서·매장 표에 태그로 들어가지 않음
+    await pH.click('#gtToShop'); await pH.waitForTimeout(150);
+    const rep10 = await pH.evaluate(() => { const P = window.__pcbang, r = P.shopRows().filter(x => String(x.seat) === '10')[0]; return r ? P.seatReportHTML(r.e.key) : ''; });
+    await pH.click('[data-tab="log"]'); await pH.waitForTimeout(200);
+    const shopImg = await pH.$$eval('#shopTbl img', x => x.length);
+    ok(rep10 && !/<img/i.test(rep10) && /&lt;img src=x/.test(rep10) && /&lt;img src=y/.test(rep10) && shopImg === 0, '매장 현황: 함께 돈 프로그램의 악성 이름·설명은 좌석 보고서·매장 표에 글자로만 (img ' + shopImg + ')');
+    await pH.click('[data-tab="game"]'); await pH.waitForTimeout(150);
+    await imp('PCBANGG1:' + b64(Object.assign({}, g, { seat: 8, time: '2026-12-13 16:30', hz: 144, hzMax: 144, fps: { avg: 140, low1: 120, stutters: 0, stutterPerMin: 0 } })));
+    d = await pH.innerText('#gtDetail');
+    ok(/게임 화면 60→144Hz/.test(d) && !/고칠 것/.test(d), '실전 테스트: 이전 테스트와 비교에 게임 화면 주사율 변화(60→144Hz)');
+    await imp('PCBANGG1:' + b64(Object.assign({}, g, { seat: 11, time: '2026-12-13 16:40', hz: 60, hzMax: null, hzMaxAny: null, fps: { avg: 140, low1: 120, stutters: 0, stutterPerMin: 0 } })));
+    await imp('PCBANGG1:' + b64(Object.assign({}, g, { seat: 11, time: '2026-12-13 16:45', hz: 144, hzMax: 144, fps: { avg: 141, low1: 121, stutters: 0, stutterPerMin: 0 } })));
+    d = await pH.innerText('#gtDetail');
+    ok(!/게임 화면 \d+→\d+Hz/.test(d), '실전 테스트: 게임 중 주사율이 없는 옛 결과(바탕 화면 값)와는 주사율 변화를 비교하지 않음');
+    await pH.context().close();
+  }
+
+  // 매장 현황: 게임 테스트의 '바탕 화면 주사율 낮음'은 PC 점검의 같은 판정과 겹치면 하나만(값이 다르면 둘 다), 게임 여러 개의 같은 문제는 한 번만 더 심한 단계로
+  {
+    const pS = await (await browser.newContext()).newPage(); pS.on('pageerror', e => errs.push(e.message));
+    await pS.goto(URL + '#log'); await pS.waitForTimeout(200);
+    const nat = (seat, hz, maxHz) => 'PCBANG1:' + b64({ v: 2, time: '2026-12-13 17:00', seat: seat, cpu: 'Intel(R) Core(TM) i5-12400F', gpus: [{ name: 'NVIDIA GeForce RTX 4060', vram: 8 }], ramGB: 16, os: 'win11', hz: hz, displays: [{ name: 'Mon', res: '1920x1080', hz: hz, maxHz: maxHz, primary: true }] });
+    const gm = (seat, app, t, hz, hzDesk, hzMax) => 'PCBANGG1:' + b64({ v: 1, kind: 'game', seat: seat, time: '2026-12-13 ' + t, app: app, hz: hz, hzMax: hzMax, hzMaxAny: hzMax, hzDesk: hzDesk, deskW: 1920, deskH: 1080, resW: 1920, resH: 1080, durationS: 60, fps: { avg: hz, low1: hz - 5, stutters: 0, stutterPerMin: 0 }, cpu: {}, gpu: { utilAvg: 40 }, tl: {} });
+    const codesS = [nat(21, 60, 144), gm(21, 'TslGame.exe', '17:01', 60, 60, 144), nat(22, 144, 165), gm(22, 'TslGame.exe', '17:02', 60, 60, 165), gm(23, 'TslGame.exe', '17:03', 144, 144, 165), gm(23, 'VALORANT-Win64-Shipping.exe', '17:04', 60, 60, 165)];
+    await pS.evaluate(t => { document.querySelector('#shopPaste').value = t; document.querySelector('#shopImportBtn').click(); }, codesS.join('\n')); await pS.waitForTimeout(300);
+    const rs = await pS.evaluate(() => { const o = {}; window.__pcbang.shopRows().forEach(r => { o[r.seat] = r.pr.map(p => p.id + ':' + p.lv); }); return o; });
+    const has = (s2, x) => (rs[s2] || []).indexOf(x) >= 0, cnt = (s2, id) => (rs[s2] || []).filter(x => x.split(':')[0] === id).length;
+    ok(has('21', 'hz60:bad') && !cnt('21', 'gt-hzdesk') && has('22', 'hzlow:warn') && has('22', 'gt-hzdesk:bad') && cnt('23', 'gt-hzdesk') === 1 && has('23', 'gt-hzdesk:bad'),
+      '매장 현황: 바탕 화면 주사율은 PC 점검과 같으면 한 번만·다르면 둘 다·게임 두 개의 같은 문제는 한 번만 심한 쪽(고칠 것)으로 (' + JSON.stringify(rs) + ')');
+    await pS.context().close();
+  }
+
   // 결과 코드 사이에 좌석 번호 줄(12번 등)을 적어 붙여 넣어도 모두 읽힘, 점검 프로그램 결과 뒤에 '5번 자리'가 붙어도 적용
   {
     const pC = await (await browser.newContext()).newPage(); pC.on('pageerror', e => errs.push(e.message));
@@ -598,8 +650,20 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     const r = cp.spawnSync(pw, ['-NoProfile', '-File', require('path').join(__dirname, 'ps-parse.ps1')], { encoding: 'utf8' });
     if (r.error) console.log('skip PowerShell 파서 검사 (pwsh 없음)');
     else ok(r.status === 0, 'PowerShell 파서: 문법 오류 없음' + (r.status ? ' — ' + (r.stdout || '').trim().slice(0, 300) : ''));
+    // 두 프로그램 안의 C# 코드(Add-Type)가 윈도우 PowerShell 5.1 의 C# 5 컴파일러로도 되는지
+    // (.NET Framework 4.5 참조 어셈블리 폴더가 PCB_NETFX·NuGet 캐시에 있으면 5.1 과 같은 참조·경고 처리까지)
+    if (!r.error) {
+      const rc = cp.spawnSync(pw, ['-NoProfile', '-File', require('path').join(__dirname, 'cs5-check.ps1')], { encoding: 'utf8', timeout: 120000 });
+      const oc = ((rc.stdout || '') + (rc.stderr || '')).trim();
+      ok(rc.status === 0, 'C# 코드(Add-Type): ' + (rc.status === 0 ? oc.split('\n').pop().replace(/ \(.*$/, '') : oc.slice(0, 600)));
+      // 모의 실행은 pwsh 7 이라 7 에만 있는 문법·명령 옵션이 섞여도 통과 → PSScriptAnalyzer 로 윈도우 PowerShell 5.1 기준 검사(없으면 skip)
+      const ra = cp.spawnSync(pw, ['-NoProfile', '-File', require('path').join(__dirname, 'ps51-compat.ps1')], { encoding: 'utf8', timeout: 180000 });
+      const oa = ((ra.stdout || '') + (ra.stderr || '')).trim();
+      if (/^skip/.test(oa)) console.log(oa.split('\n')[0]);
+      else ok(ra.status === 0, ra.status === 0 ? oa.split('\n').pop() : '윈도우 PowerShell 5.1 호환: ' + oa.slice(0, 600));
+    }
 
-    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 21개 동시)
+    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 31개 동시)
     // → 그 결과 코드를 웹 앱에 그대로 넣어 보기(프로그램 → 웹 앱 끝까지). PCB_SKIP_SIM=1 이면 건너뜀
     if (!r.error && !process.env.PCB_SKIP_SIM) {
       const fs = require('fs'), codesF = path.join(require('os').tmpdir(), 'pcb_simcodes_' + process.pid + '.json');
@@ -611,7 +675,7 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
         let hd = ''; const bad = [];
         outS.split('\n').forEach(l => { if (/^\[/.test(l)) hd = l.trim(); else if (/FAIL/.test(l)) bad.push(hd + ' ' + l.trim()); });
         ok(rs.status === 0, '프로그램 모의 실행(게임 테스트·PC 점검): ' + (rs.status === 0 ? outS.split('\n').pop() : (bad.join(' / ') || outS.slice(-400)).slice(0, 900)));
-        ok(Object.keys(codes).length === 21, '모의 실행 결과 코드 21개 (' + Object.keys(codes).join(',') + ')');
+        ok(Object.keys(codes).length === 29, '모의 실행 결과 코드 29개 (' + Object.keys(codes).join(',') + ')');
         // 게임 테스트 결과 코드 → 실전 테스트 화면(판정 문구·FPS 못 잰 까닭)
         const GT = {
           basic: { has: [/끊김 분당/, /평균 fps/], not: [/고칠 것/] },
@@ -619,8 +683,16 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
           pause: { has: [/5초 넘는 7\.0초는 FPS 계산에서 뺌/, /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 7\.0초\)/] },
           hitch: { has: [/게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)/] },
           longfreeze: { has: [/고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 6\.\d초\)/, /5초 넘는 6\.\d초는 FPS 계산에서 뺌/] },
-          capped: { has: [/확인 FPS가 117에 묶여 있음 \(모니터 144Hz\)/, /프레임 제한 117fps/], not: [/고칠 것/] },
+          capped: { has: [/확인 FPS가 117에 묶여 있음 \(게임 화면 144Hz\)/, /프레임 제한 117fps/], not: [/고칠 것/] },
           legacy: { has: [/평균 fps/, /끊김 분당 \d+회/, /점검 프로그램 판정 원문 \d+줄/] },
+          lowhz: { has: [/고칠 것 게임 화면이 60Hz로 나옴 \(바탕 화면 144Hz, 모니터 최고 144Hz\)/, /게임 화면 \(모니터 최고 144Hz · 바탕 화면 144Hz\)/, /선호하는 재생 빈도/], not: [/FPS가 60에 묶여/, /바탕 화면 주사율이/] },
+          hzaway: { has: [/고칠 것 게임 화면이 60Hz로 나옴 \(바탕 화면 144Hz, 모니터 최고 144Hz\)/, /측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/], not: [/FPS가 60에 묶여/] },
+          desk60: { has: [/고칠 것 바탕 화면 주사율이 60Hz로 되어 있음 \(모니터 최고 144Hz\)/, /새로 고침 빈도를 144Hz로/, /게임 화면 \(모니터 최고 144Hz\)/], not: [/게임 화면이 60Hz로 나옴/, /선호하는 재생 빈도/, /FPS가 60에 묶여/] },
+          stretch: { has: [/고칠 것 게임 해상도 1280x960에서는 60Hz까지만 나옴 \(모니터 최고 144Hz\)/, /크기 조정 수행: GPU/, /게임 화면 \(이 해상도 최고 60Hz · 모니터 최고 144Hz · 바탕 화면 144Hz\)/], not: [/모니터 최고 60Hz/, /FPS가 60에 묶여/] },
+          qhdlink: { has: [/고칠 것 바탕 화면과 같은 해상도 2560x1440에서 60Hz까지만 나옴 \(다른 해상도는 144Hz까지\)/, /DP 케이블/, /게임 화면 \(이 해상도 최고 60Hz · 모니터 최고 144Hz\)/], not: [/크기 조정 수행/, /FPS가 60에 묶여/] },
+          bgload: { has: [/측정 중 함께 돈 프로그램/, /CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 25%/, /영상 인코더\(녹화·방송\) 사용: NVIDIA Share/, /화면을 계속 그린 프로그램: chrome\(웹 브라우저\) 약 30fps/, /BlackCipher64\.aes/, /넥슨 게임 보안 안티치트/], not: [/CPU를 많이 씀:[^\n]*(vgc|BlackCipher|GameMon)/, /프로세스 목록으로/] },
+          procfail: { has: [/CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 2\d%/, /프로세스 목록으로 셌어요/], not: [/CPU를 많이 씀:[^\n]*(vgc|TslGame|sleep|BlackCipher|GameMon)/] },
+          nogame: { has: [/FPS는 측정되지 않았어요: FPS 측정 도구\(PresentMon\)를 내려받지 못함/, /sleep/], not: [/CPU를 많이 씀/, /TslGame/] },
           away: { has: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /실측 FPS 데이터에 넣지 않았어요/] },
           noadmin: { has: [/FPS는 측정되지 않았어요: 관리자 권한이 아님/] },
           nopm: { has: [/FPS는 측정되지 않았어요: FPS 측정 도구\(PresentMon\)를 내려받지 못함/] },

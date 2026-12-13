@@ -1576,7 +1576,7 @@ function shopRows() {
       seat: e.seat || e.computer || '-', at: e.at,
       cpu: sp.cpu ? sp.cpu.name : (sp.cpuRaw || (lastGame(e) && (matchCpu(lastGame(e).cpuName) || {}).name) || '-').slice(0, 40),
       gpu: sp.gpu ? sp.gpu.name : (!sp.gpuRaw && lastGame(e)) ? ((matchGpu(lastGame(e).gpuName) || {}).name || lastGame(e).gpuName || '-').slice(0, 40) : softwareRenderer(sp.gpuRaw) ? '그래픽 가속 꺼짐' : (cleanRenderer(sp.gpuRaw) || '-').slice(0, 40),
-      ram: sp.ram || (lastGame(e) && lastGame(e).ramGB) || (sp.ramAtLeast ? sp.ramAtLeast + '+' : null) || null, hz: sp.hz || (lastGame(e) && lastGame(e).hz) || null,
+      ram: sp.ram || (lastGame(e) && lastGame(e).ramGB) || (sp.ramAtLeast ? sp.ramAtLeast + '+' : null) || null, hz: sp.hz || (lastGame(e) && (lastGame(e).hzDesk || lastGame(e).hz)) || null,
       gw: gw && gw.recv ? gw.avg : null, gwLoss: gw ? gw.loss : null,
       ext: ext.length ? median(ext.map(function (x) { return x.avg; })) : webOk.length ? median(webOk.map(function (t) { return t.med; })) : null,
       cpuB: st.bench.cpuSingle || null, gpuB: st.bench.gpu || null, game: lastGame(e),
@@ -1591,6 +1591,8 @@ function shopRows() {
     gl.forEach(function (g) {
       var nm = gl.length > 1 ? gtShortName(g) : '';
       gtProblems(g).forEach(function (p) {
+        // 바탕 화면 주사율이 낮다는 게임 테스트 판정은 PC 점검의 같은 판정(모니터 Hz·내장 그래픽 단자)이 있으면 하나만
+        if (p.id === 'gt-hzdesk' && r.pr.some(function (x) { return x.id === 'igport' || ((x.id === 'hz60' || x.id === 'hzlow') && (!r.sp.hz || !g.hzDesk || Math.abs(r.sp.hz - g.hzDesk) <= 2)); })) return;
         var q = gp[p.id];
         if (!q) { q = gp[p.id] = { id: p.id, lv: p.lv, t: p.t, short: p.short, fix: p.fix, gs: [] }; r.pr.push(q); }
         else if (p.lv === 'bad') q.lv = 'bad';
@@ -1919,6 +1921,8 @@ function gameIdOf(app) {
   for (var i = 0; i < map.length; i++) if (map[i][0].test(a)) return map[i][1];
   return null;
 }
+// 안티치트(게임에 필요해서 끄라고 하지 않음) — 점검 프로그램 목록과 같게, 게임가드·넥슨 게임 보안은 .des·.aes 확장자가 붙어 보임
+var GT_AC_RX = /^(vgc|vgtray|BEService|BEService_x64|EasyAntiCheat|EasyAntiCheat_EOS|GameMon|GameMon64|GameGuard|BlackCipher|BlackCipher64|BlackXchg|BlackXchg64|NGClient|NGClient64)(\.(des|aes|xem))?$/i;
 function sanitizeGame(o) {
   if (!o || typeof o !== 'object' || o.kind !== 'game') return null;
   var num = function (v) { var n = +v; return v == null || v === '' || !isFinite(n) ? null : n; };
@@ -1932,6 +1936,14 @@ function sanitizeGame(o) {
     app: str(o.app), admin: o.admin === true, pmUsed: o.pmUsed === true, pmNote: str(o.pmNote), awayS: num(o.awayS),
     pmMode: o.pmMode === 'live' || o.pmMode === 'file' ? o.pmMode : null, pmCalc: o.pmCalc === 'cs' || o.pmCalc === 'ps' ? o.pmCalc : null,
     cpuName: str(o.cpuName), gpuName: str(o.gpuName), ramGB: num(o.ramGB), hz: num(o.hz), resW: num(o.resW), resH: num(o.resH),
+    // hz·resW·resH: 측정 중 게임 화면 모드(전체 화면 게임이 바꾼 값), hzMax: 그 해상도에서 모니터 최고 주사율(못 찾으면 어느 해상도든 최고), hzMaxAny: 어느 해상도든 최고
+    hzMax: num(o.hzMax), hzMaxAny: num(o.hzMaxAny),
+    // hzDesk·deskW·deskH: 같은 모니터의 바탕 화면 모드(윈도우 디스플레이 설정에 저장된 값)
+    hzDesk: num(o.hzDesk), deskW: num(o.deskW), deskH: num(o.deskH),
+    // 측정 중 함께 돈 프로그램: CPU %(전체 CPU 대비)·영상 인코더 %·화면 그리기 fps, ac = 안티치트(끄라고 하지 않음)
+    bg: (Array.isArray(o.bg) ? o.bg : o.bg && typeof o.bg === 'object' ? [o.bg] : []).filter(function (b) { return b && typeof b === 'object' && b.name; }).slice(0, 8).map(function (b) { var r = pick(b, ['cpu', 'enc', 'fps']); r.name = String(b.name).slice(0, 60); r.label = str(b.label).slice(0, 40); r.ac = b.ac === true || GT_AC_RX.test(r.name); return r; }),
+    // 프로그램별 CPU 를 어떻게 셌는지: perf 성능 카운터, proc 프로세스 목록(성능 카운터 고장 - 보호된 프로그램이 빠질 수 있음), none 못 셈, nogame 게임을 못 찾아 안 셈
+    bgCpu: ['perf', 'proc', 'none', 'nogame'].indexOf(o.bgCpu) >= 0 ? o.bgCpu : null,
     fps: o.fps && typeof o.fps === 'object' ? pick(o.fps, ['frames', 'avg', 'low1', 'low01', 'p50ms', 'p99ms', 'maxms', 'stutters', 'stutterPerMin', 'stutterTimePct', 'below60Pct', 'smoothPct', 'roughPct', 'freezeN', 'freezeMaxMs', 'pauseS', 'capFps']) : null,
     gpuBusyPct: num(o.gpuBusyPct), cpuBusyPct: num(o.cpuBusyPct), bottleneck: str(o.bottleneck),
     // PresentMon 표시 정보: 표시 방식·수직 동기화·찢김 허용·화면에 못 나간 프레임·애니메이션 오차
@@ -1940,7 +1952,7 @@ function sanitizeGame(o) {
     cpu: pick(o.cpu, ['avg', 'max', 'coreAvg', 'coreMax', 'clockStart', 'clockEnd']), gpu: (function () { var gg = pick(o.gpu, ['utilAvg', 'utilMax', 'tempAvg', 'tempMax', 'powerAvg', 'powerMax', 'powerLimit', 'fanMax', 'clockStart', 'clockEnd', 'vramUsedMax', 'vramUsedAvg', 'vramTotal', 'memClockAvg', 'powerCapPct', 'thermalPct', 'hwSlowPct', 'pcieWidth', 'pcieWidthMax']); var sg = o.gpu && typeof o.gpu === 'object' ? o.gpu : {}; gg.pstate = /^P\d{1,2}$/.test(sg.pstate || '') ? sg.pstate : null; gg.driver = /^[\d.]{3,20}$/.test(sg.driver || '') ? sg.driver : null; gg.nvName = str(sg.nvName).slice(0, 60); gg.pcieGen = /^\d$/.test(String(sg.pcieGen || '')) ? String(sg.pcieGen) : null; gg.pcieGenMax = /^\d$/.test(String(sg.pcieGenMax || '')) ? String(sg.pcieGenMax) : null; return gg; })(), mem: pick(o.mem, ['avg', 'max']),
     ping: { gwHost: str(p.gwHost), extHost: str(p.extHost), gsHost: str(p.gsHost), gw: ps(p.gw), ext: ps(p.ext), gs: ps(p.gs) },
     tl: { vram: arrN(t.vram), power: arrN(t.power), clk: arrN(t.clk), fps: arrN(t.fps), ftMax: arrN(t.ftMax), cpu: arrN(t.cpu), core: arrN(t.core), gpu: arrN(t.gpu), temp: arrN(t.temp), mem: arrN(t.mem), gw: arrN(t.gw), ext: arrN(t.ext) },
-    verdicts: (Array.isArray(o.verdicts) ? o.verdicts : o.verdicts == null ? [] : [o.verdicts]).slice(0, 12).map(function (v) { return String(v).slice(0, 200); })
+    verdicts: (Array.isArray(o.verdicts) ? o.verdicts : o.verdicts == null ? [] : [o.verdicts]).slice(0, 16).map(function (v) { return String(v).slice(0, 200); })
   };
 }
 function gtId(g) { return [g.computer, g.time, g.app].join('|'); }
@@ -1984,14 +1996,31 @@ function presentModeKo(m) {
   if (/Copy/.test(m)) return '창 모드(복사, 느림)';
   return m;
 }
+// 함께 돈 프로그램 이름(쉬운 이름), 조건에 맞는 것 3개까지 '이름 값단위' 로
+function gtBgName(b) { return b.name + (b.label ? '(' + b.label + ')' : ''); }
+function gtBgList(g, f, k, unit) { return (g.bg || []).filter(f).slice(0, 3).map(function (b) { return gtBgName(b) + ' ' + (unit === 'fps' ? '약 ' + Math.round(b[k]) + 'fps' : fmt(b[k]) + unit); }).join(', '); }
 function gtNoData(g) { return !g.fps && g.cpu.avg == null && g.gpu.utilAvg == null; }
 function gtProblems(g) {
   var out = [];
   var e = gtExpect(g);
   // 게임·드라이버 FPS 제한(흔한 값·모니터 주사율·리플렉스 자동 제한, 프레임 시간이 일정한 값)에 걸려 있으면 낮아도 정상
   var capAt = capOf(g), capped = capAt != null;
+  // 게임 화면이 모니터 최고 주사율보다 낮게 나옴(점검 프로그램 판정과 같은 기준): 바탕 화면 주사율 자체가 낮음(창 모드 게임은 바탕 화면을 따라감) /
+  // 바탕 화면은 높은데 전체 화면 게임이 낮은 주사율로 바꿈 / 늘려 쓰는 해상도(4:3 등)에서 모니터가 높은 주사율을 못 냄 / 바탕 화면과 같은 해상도인데 낮음(케이블·단자 한계)
+  // 60Hz 대면 고칠 것, 그보다 높으면(165Hz 모니터에 144Hz 등) 확인 — PC 점검의 바탕 화면 주사율 판정과 같은 단계
+  var hzLv = g.hz <= 61 ? 'bad' : 'warn';
+  // 그 해상도 최고가 모니터 최고보다 낮으면(듀얼 모드 모니터 등) '이 해상도 최고'로
+  var topW = g.hzMaxAny > g.hzMax ? '이 해상도 최고 ' : '모니터 최고 ';
+  if (g.hz && g.hzMax >= 100 && g.hz <= g.hzMax - 10) {
+    if (g.hzDesk && g.hzDesk <= g.hz + 2) out.push({ id: 'gt-hzdesk', lv: hzLv, t: '바탕 화면 주사율이 ' + g.hzDesk + 'Hz로 되어 있음 (' + topW + g.hzMax + 'Hz)', short: '바탕 화면 주사율 낮음', fix: '바탕 화면 우클릭 → 디스플레이 설정 → 고급 디스플레이 → 새로 고침 빈도를 ' + g.hzMax + 'Hz로 바꾸세요. 창 모드(테두리 없는 창) 게임은 바탕 화면 주사율을 따라가요. 노하드 매장은 서버 이미지에서 바꿔야 다음 부팅에도 남아요.' });
+    else out.push({ id: 'gt-hz', lv: hzLv, t: '게임 화면이 ' + g.hz + 'Hz로 나옴 (' + (g.hzDesk ? '바탕 화면 ' + g.hzDesk + 'Hz, ' : '') + topW + g.hzMax + 'Hz)', short: '게임 주사율 낮음', fix: '전체 화면 게임이 주사율을 낮춰 실행됐어요. 게임 옵션의 화면 주사율(새로 고침 빈도)을 가장 높게 하고, NVIDIA 제어판 → 3D 설정 관리 → 선호하는 재생 빈도: 사용 가능한 최고 빈도로 바꾸세요.' + (g.hzDesk ? '' : ' 바탕 화면 주사율도 낮으면 디스플레이 설정 → 고급 디스플레이에서 최고로 바꾸세요.') });
+  } else if (g.hz && g.hzMaxAny >= 100 && g.hzMax > 1 && g.hzMax < 100 && g.hz <= g.hzMaxAny - 10) {
+    var resT = (g.resW || '?') + 'x' + (g.resH || '?');
+    if (g.deskW && g.resW === g.deskW && g.resH === g.deskH) out.push({ id: 'gt-hzlink', lv: hzLv, t: '바탕 화면과 같은 해상도 ' + resT + '에서 ' + g.hzMax + 'Hz까지만 나옴 (다른 해상도는 ' + g.hzMaxAny + 'Hz까지)', short: '케이블·단자 주사율 제한', fix: '모니터 기본 해상도에서 높은 주사율이 안 나오면 케이블·단자 한계인 경우가 많아요. DP 케이블로 그래픽카드의 DP 단자에 연결하세요(HDMI는 2.0 이상 케이블·단자). 바탕 화면 해상도가 모니터 기본(권장) 해상도인지도 확인하세요.' });
+    else out.push({ id: 'gt-hzres', lv: hzLv, t: '게임 해상도 ' + resT + '에서는 ' + g.hzMax + 'Hz까지만 나옴 (모니터 최고 ' + g.hzMaxAny + 'Hz)', short: '늘린 해상도 주사율 제한', fix: '늘려 쓰는 해상도(4:3 등)를 모니터가 직접 늘리면 60Hz까지만 되는 경우가 많아요. NVIDIA 제어판 → 바탕 화면 크기 및 위치 조정 → 크기 조정 모드: 전체 화면, 크기 조정 수행: GPU, "게임 및 프로그램에서 설정한 크기 조정 모드 무시" 체크 → 적용한 뒤 게임에서 ' + g.hzMaxAny + 'Hz를 고르세요(늘린 화면 그대로). AMD는 AMD Software → 디스플레이 → GPU 스케일링 켬, 스케일링 모드: 전체 패널. 늘려 쓰지 않는 좌석이면 게임 해상도를 모니터 기본 해상도로 바꿔도 돼요. 모니터 기본 해상도에서도 높은 주사율이 안 나오면 케이블·단자 한계예요: DP 케이블로 그래픽카드 DP 단자에 연결하세요.' });
+  }
   // 60~165 에 묶이고 모니터가 더 빠르면 보통 게임 옵션 FPS 제한·수직 동기화 설정(200·240·300 은 게임 엔진 상한이라 알리지 않음)
-  if (capAt && g.hz && capAt <= 165 && capAt < g.hz * 0.9) out.push({ id: 'gt-cap', lv: 'warn', t: 'FPS가 ' + capAt + '에 묶여 있음 (모니터 ' + g.hz + 'Hz)', short: 'FPS ' + capAt + ' 제한', fix: '게임 옵션의 FPS 제한·수직 동기화(V-Sync), 그래픽 드라이버의 최대 프레임 속도 설정을 확인하세요. 모니터 주사율까지 올리면 더 부드러워요.' });
+  if (capAt && g.hz && capAt <= 165 && capAt < g.hz * 0.9) out.push({ id: 'gt-cap', lv: 'warn', t: 'FPS가 ' + capAt + '에 묶여 있음 (' + (g.hzMax ? '게임 화면 ' : '모니터 ') + g.hz + 'Hz)', short: 'FPS 제한', fix: '게임 옵션의 FPS 제한·수직 동기화(V-Sync), 그래픽 드라이버의 최대 프레임 속도 설정을 확인하세요. 모니터 주사율까지 올리면 더 부드러워요.' });
   if (g.fps && e && e.peer && e.peer.n >= 3 && g.fps.avg < e.peer.avg * 0.75 && !capped) out.push({ id: 'gt-low', lv: 'warn', t: '같은 부품 실측보다 많이 낮음 (' + Math.round(g.fps.avg) + ' / 다른 ' + e.peer.n + '회 중간값 ' + e.peer.avg + 'fps)', short: '실전 FPS 낮음', fix: '같은 그래픽카드·CPU 다른 좌석보다 낮아요. 발열·전원 옵션·그래픽 드라이버·백그라운드 프로그램·게임 옵션(해상도·그래픽 설정)을 비교해 보세요.' });
   // 표시 방식(PresentMon): 창 모드 복사 방식은 FPS·입력 지연 손해가 큼
   // 'Hardware: Legacy Copy to front buffer' 는 전체 화면(DWM 을 거치지 않음) → 창 모드 복사는 Composed: Copy 만
@@ -2021,6 +2050,14 @@ function gtProblems(g) {
   if (g.ping.ext && g.ping.ext.loss >= 100) out.push({ id: 'gt-extnone', lv: 'warn', t: '게임 중 외부(KT DNS) 핑 응답 없음', short: '외부 핑 응답 없음', fix: '매장 방화벽이 핑(ICMP)을 막았거나 인터넷이 끊긴 상태예요. 게임이 정상이었다면 핑 차단이니 무시해도 돼요.' });
   else if (g.ping.ext && (g.ping.ext.loss >= 2 || g.ping.ext.spikes >= 3)) out.push({ id: 'gt-ext', lv: 'warn', t: '게임 중 외부 핑 불안정 (손실 ' + g.ping.ext.loss + '%' + (g.ping.ext.spikes != null ? ', 튐 ' + g.ping.ext.spikes + '회' : '') + ')', short: '게임 중 핑 튐', fix: '매장 다른 PC의 대용량 다운로드(패치) 여부, 통신사 회선을 확인하세요.' });
   if (g.mem.max >= 90) out.push({ id: 'gt-mem', lv: 'warn', t: '게임 중 메모리 ' + g.mem.max + '%', short: '게임 중 램 부족', fix: '램 증설 또는 백그라운드 프로그램 정리.' });
+  // 측정 중 함께 돈 프로그램(점검 프로그램 판정과 같은 기준): 끄라고 하기보다 확인하라고, 안티치트는 빼고
+  var bgC = gtBgList(g, function (b) { return b.cpu >= 10 && !b.ac; }, 'cpu', '%'), bgE = gtBgList(g, function (b) { return b.enc >= 3; }, 'enc', '%'), bgF = gtBgList(g, function (b) { return b.fps >= 20; }, 'fps', 'fps');
+  if (bgC) out.push({ id: 'gt-bgcpu', lv: 'warn', t: '측정 중 다른 프로그램이 CPU를 많이 씀: ' + bgC, short: '다른 프로그램 CPU', fix: '게임과 상관없는 프로그램이면 끄거나 시작 프로그램에서 빼세요. Windows 보안 검사면 게임 폴더를 검사 제외에 넣고, Windows 업데이트는 영업시간 전에 끝내 두세요. 안티치트·PC방 관리 프로그램은 그대로 두세요.' });
+  if (bgE) out.push({ id: 'gt-enc', lv: 'warn', t: '그래픽카드 영상 인코더(녹화·방송) 사용: ' + bgE, short: '녹화·방송 켜짐', fix: 'NVIDIA 앱의 인스턴트 리플레이·녹화, 디스코드 화면 공유·OBS 방송을 끄세요. 켜 두면 그래픽카드 성능·메모리를 계속 써요.' });
+  if (bgF) out.push({ id: 'gt-bgfps', lv: 'warn', t: '게임 말고 화면을 계속 그린 프로그램: ' + bgF, short: '다른 화면 그리기', fix: '브라우저 영상·광고 창, 움직이는 배경화면 같은 프로그램이면 끄세요. 그래픽카드를 나눠 써서 게임 FPS가 떨어져요.' });
+  // 끊김·급락·낮은 FPS 조언에 측정 중 CPU를 쓴 프로그램(5% 이상, 안티치트 빼고) 이름을 붙임
+  var bgS = gtBgList(g, function (b) { return b.cpu >= 5 && !b.ac; }, 'cpu', '%');
+  if (bgS) out.forEach(function (p) { if (/^gt-(stut|stuttime|dip|freeze|rough|low)$/.test(p.id)) p.fix += ' 측정 중 CPU를 쓴 다른 프로그램: ' + bgS + '.'; });
   return out;
 }
 function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888'; }
@@ -2069,7 +2106,7 @@ function renderGameDetail() {
   var stat = function (v, l) { return '<div class="stat"><b>' + v + '</b><span>' + l + '</span></div>'; };
   var pr = gtProblems(g);
   var h = '<div class="card stack"><div class="row between"><div class="h2">' + esc(name) + ' <span class="small muted">' + esc(g.app) + '</span></div><span class="small muted">' + esc(g.time) + ' · ' + (g.durationS || '-') + '초 · ' + esc(g.seat ? g.seat + '번 좌석' : g.computer) + '</span></div>';
-  if (g.fps) h += '<div class="row sumrow">' + stat(fmt(g.fps.avg), '평균 fps') + stat(fmt(g.fps.low1), '1% 최저 fps') + stat(fmt(g.fps.low01), '0.1% 최저 fps') + stat(fmt(g.fps.p99ms, 1) + 'ms', '상위 1% 프레임 시간') + stat(fmt(g.fps.stutters), '끊김(긴 프레임)') + (g.hz ? stat(g.hz + 'Hz', '모니터') : '') + '</div>';
+  if (g.fps) h += '<div class="row sumrow">' + stat(fmt(g.fps.avg), '평균 fps') + stat(fmt(g.fps.low1), '1% 최저 fps') + stat(fmt(g.fps.low01), '0.1% 최저 fps') + stat(fmt(g.fps.p99ms, 1) + 'ms', '상위 1% 프레임 시간') + stat(fmt(g.fps.stutters), '끊김(긴 프레임)') + (g.hz ? stat(g.hz + 'Hz', g.hzMax ? '게임 화면 (' + (g.hzMaxAny > g.hzMax ? '이 해상도 최고 ' + g.hzMax + 'Hz · 모니터 최고 ' + g.hzMaxAny : '모니터 최고 ' + g.hzMax) + 'Hz' + (g.hzDesk && g.hzDesk !== g.hz ? ' · 바탕 화면 ' + g.hzDesk + 'Hz' : '') + ')' : '모니터') : '') + '</div>';
   else h += '<div class="warnbox">FPS는 측정되지 않았어요' + (g.pmNote ? ': ' + esc(g.pmNote) : '') + (g.admin || /관리자/.test(g.pmNote) ? '' : ' (관리자 권한으로 실행해야 FPS를 잴 수 있어요)') + '</div>';
   // 같은 좌석(또는 PC)·같은 게임의 바로 이전 테스트와 비교 (설정 변경 전후 효과 확인용)
   var prev = gtPrev(g);
@@ -2083,7 +2120,8 @@ function renderGameDetail() {
       (la != null && lb != null ? ' · 입력 지연 ' + fmt(la) + '→' + fmt(lb) + 'ms ' + d(lb, la, 'ms', 'down', 0) : '') +
       (ma && mb && ma !== mb ? ' · 표시 방식 ' + esc(ma) + ' → ' + esc(mb) : '') +
       (va != null && vb != null && va !== vb ? ' · 수직 동기화 ' + (va ? '켜짐' : '꺼짐') + ' → ' + (vb ? '켜짐' : '꺼짐') : '') +
-      (da != null && db2 != null && (da >= 1 || db2 >= 1) ? ' · 화면에 못 나간 프레임 ' + fmt(da, 1) + '→' + fmt(db2, 1) + '%' : '');
+      (da != null && db2 != null && (da >= 1 || db2 >= 1) ? ' · 화면에 못 나간 프레임 ' + fmt(da, 1) + '→' + fmt(db2, 1) + '%' : '') +
+      (prev.hz && g.hz && prev.hz !== g.hz && prev.hzMax && g.hzMax ? ' · 게임 화면 ' + prev.hz + '→' + g.hz + 'Hz' : '');
     h += '<div class="note"><b>이전 테스트(' + esc(prev.time) + (prev.durationS && g.durationS && prev.durationS !== g.durationS ? ', ' + fmt(prev.durationS) + '초 → 이번 ' + fmt(g.durationS) + '초' : '') + ')와 비교</b> · 평균 ' + fmt(prev.fps.avg) + '→' + fmt(g.fps.avg) + 'fps ' + d(g.fps.avg, prev.fps.avg, '', 'up') + ' · 1% 최저 ' + fmt(prev.fps.low1) + '→' + fmt(g.fps.low1) + ' ' + d(g.fps.low1, prev.fps.low1, '', 'up') + more + (g.gpu.tempMax != null && prev.gpu.tempMax != null ? ' · 그래픽 최고 온도 ' + prev.gpu.tempMax + '→' + g.gpu.tempMax + '°C' : '') + '<div class="xs">맵·인원·교전 양이 다르면 차이가 날 수 있어요. 같은 모드에서 2판 이상 재서 비교하세요.</div></div>';
   }
   if (e && e.peer) h += '<div class="small">같은 부품(그래픽+CPU' + (g.resH ? '·' + resKeyOf(g.resH) + 'p' : '') + ') 다른 실측 ' + e.peer.n + '회 중간값 ' + fmt(e.peer.avg) + 'fps' + (e.peer.capped ? '(FPS 제한 걸린 기록)' : '') + (e.peer.low1 ? ' · 1% 최저 ' + fmt(e.peer.low1) : '') + (g.fps ? ' → 이번 ' + fmt(g.fps.avg) + 'fps' : '') + '</div>';
@@ -2113,6 +2151,10 @@ function renderGameDetail() {
   var ps = function (lab, x, host) { return x ? '<tr><td>' + lab + (host ? '<div class="xs muted mono">' + esc(host) + '</div>' : '') + '</td><td class="num">' + fmt(x.avg, 1) + 'ms</td><td class="num">' + fmt(x.max) + 'ms</td><td class="num">' + fmt(x.jitter, 1) + 'ms</td><td class="num">' + fmt(x.loss, 1) + '%</td><td class="num">' + fmt(x.spikes) + '</td></tr>' : ''; };
   var pt = ps('게이트웨이', g.ping.gw, g.ping.gwHost) + ps('외부(KT DNS)', g.ping.ext, g.ping.extHost) + ps('게임 서버', g.ping.gs, g.ping.gsHost);
   if (pt) h += '<div class="tblwrap"><table><thead><tr><th>게임 중 핑</th><th>평균</th><th>최대</th><th>지터</th><th>손실</th><th>튐</th></tr></thead><tbody>' + pt + '</tbody></table></div>';
+  // 측정 중 함께 돈 프로그램(점검 프로그램이 측정 직전·직후 CPU 시간, 영상 인코더, PresentMon 으로 찾음)
+  var bgNote = g.bgCpu === 'proc' ? '<div class="xs muted">성능 카운터를 못 읽어 프로그램별 CPU는 프로세스 목록으로 셌어요 — 백신처럼 보호된 프로그램은 빠질 수 있어요.</div>' : g.bgCpu === 'none' ? '<div class="xs muted">프로그램별 CPU 사용량은 못 읽었어요(성능 카운터 오류).</div>' : g.bgCpu === 'nogame' ? '<div class="xs muted">게임 프로그램을 못 찾아 프로그램별 CPU는 세지 않았어요(게임 자신을 다른 프로그램으로 잘못 알리지 않게).</div>' : '';
+  if (g.bg && g.bg.length) h += '<div class="h3">측정 중 함께 돈 프로그램</div><div class="tblwrap"><table class="bgtbl"><thead><tr><th>프로그램</th><th>CPU</th><th>인코더</th><th>화면</th></tr></thead><tbody>' + g.bg.map(function (b) { return '<tr><td>' + esc(b.name) + (b.label || b.ac ? '<div class="xs muted">' + esc(b.label || '') + (b.ac && !/안티치트/.test(b.label || '') ? ' 안티치트' : '') + '</div>' : '') + '</td><td class="num">' + (b.cpu != null ? fmt(b.cpu, 1) + '%' : '-') + '</td><td class="num">' + (b.enc != null ? fmt(b.enc, 1) + '%' : '-') + '</td><td class="num">' + (b.fps != null ? Math.round(b.fps) + 'fps' : '-') + '</td></tr>'; }).join('') + '</tbody></table><div class="xs muted">CPU는 전체 CPU 대비(작업 관리자와 같은 기준), 인코더는 그래픽카드 영상 인코더(녹화·방송) 사용률, 화면은 게임 말고 그 프로그램이 화면을 그린 횟수(초당)예요. CPU 2% 미만이면서 인코더·화면도 안 쓴 프로그램과 윈도우 기본 프로그램은 뺐어요.</div>' + bgNote + '</div>';
+  else if (bgNote) h += '<div class="h3">측정 중 함께 돈 프로그램</div>' + bgNote;
   h += pr.length ? '<ol class="fixlist">' + pr.map(function (p) { return '<li><span class="pill ' + p.lv + '">' + (p.lv === 'bad' ? '고칠 것' : '확인') + '</span> <b>' + esc(p.t) + '</b><div class="small muted">' + esc(p.fix) + '</div></li>'; }).join('') + '</ol>' : (gtNoData(g) ? '<div class="warnbox">측정값이 거의 없어 판단할 수 없어요. game-test.bat을 관리자 권한으로 다시 실행하세요.</div>' : '<div class="okbox">게임 중 문제가 없었어요.</div>');
   // 점검 프로그램(game-test) 콘솔에 나온 판정 원문 — 웹 판정과 다르게 보이면 여기서 확인
   if (g.verdicts && g.verdicts.length) h += '<details class="small"><summary>점검 프로그램 판정 원문 ' + g.verdicts.length + '줄</summary><ul class="fixlist small">' + g.verdicts.map(function (v) { return '<li>' + esc(v) + '</li>'; }).join('') + '</ul></details>';
@@ -2123,7 +2165,7 @@ function renderGameDetail() {
   h += '<div class="row noprint"><button class="btn sm" type="button" id="gtToShop">매장 현황 좌석에 붙이기</button><button class="btn sm" type="button" id="gtDel">이 기록 지우기</button></div></div>';
   box.innerHTML = h;
   var C = { blue: '#3B82F6', purple: '#8B5CF6', green: cssVar('--ok'), gray: '#9CA3AF', orange: '#F59E0B', red: cssVar('--bad') };
-  if (showFps) drawChart($('#gtcFps'), [{ data: T('fps'), color: C.green }], { ref: g.hz || null, refLabel: g.hz ? '모니터 ' + g.hz + 'Hz' : '' });
+  if (showFps) drawChart($('#gtcFps'), [{ data: T('fps'), color: C.green }], { ref: g.hz || null, refLabel: g.hz ? (g.hzMax ? '게임 화면 ' : '모니터 ') + g.hz + 'Hz' : '' });
   if (showFt) drawChart($('#gtcFt'), [{ data: T('ftMax'), color: C.orange }], { unit: '', ref: 33.3, refLabel: '33ms(30fps)' });
   if (showUse) drawChart($('#gtcUse'), [{ data: T('cpu'), color: C.blue }, { data: T('core'), color: C.purple }, { data: T('gpu'), color: C.green }, { data: T('mem'), color: C.gray }], { max: 100, unit: '%' });
   if (showClk) drawChart($('#gtcClk'), [{ data: T('clk'), color: C.blue }], { unit: '' });

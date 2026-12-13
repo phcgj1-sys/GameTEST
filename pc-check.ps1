@@ -266,7 +266,8 @@ function ProcRaw {
     $id = [int]$r.IDProcess
     if ($id -le 0 -or $id -eq $PID -or $r.Name -eq '_Total' -or $r.Name -eq 'Idle') { continue }
     $t = [double]$r.Timestamp_Sys100NS; if ($t -gt $ts) { $ts = $t }
-    $m[$id] = @([double]$r.PercentProcessorTime, (([string]$r.Name) -replace '#\d+$', ''))
+    # 같은 이름 여러 개는 'chrome#1', 레지스트리 ProcessNameFormat=2 인 PC 는 'chrome_1234' 로 나옴 → 이름만
+    $m[$id] = @([double]$r.PercentProcessorTime, ((([string]$r.Name) -replace '#\d+$', '') -replace ('_' + $id + '$'), ''))
   }
   return @{ m = $m; ts = $ts }
 }

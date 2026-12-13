@@ -2,6 +2,14 @@
 
 반복 작업이 바퀴마다 한 일과 남은 일을 적는 곳이에요. 최신이 위.
 
+## 게임 화면 주사율·함께 돈 프로그램 + 검토 반영 (2026-12-13)
+- 새 기능: 실전 테스트가 게임 중 실제 화면 모드(맨 앞 창 모니터)를 5초마다 읽어 모니터 최고 주사율과 비교(원인 4가지: 바탕 화면 낮음·전체 화면 게임이 낮춤·늘린 해상도·기본 해상도에서도 낮음=케이블), 측정 중 함께 돈 프로그램(CPU·영상 인코더·화면 그리기) 목록과 판정.
+- 검토: 워크플로(찾기 4 → 반박 검증 4)로 확인된 것만 반영. 형식 이름 충돌(PcbDisp → PcbDispGt), 게임가드·넥슨 게임 보안(.des·.aes) 안티치트 인식, '이 해상도 최고·모니터 최고' 구분, 60Hz 대는 고칠 것·그 위는 확인, 매장 현황에서 PC 점검 주사율 판정과 겹치면 하나만, 옛 결과와는 주사율 비교 안 함.
+- 보강: 게임을 못 찾으면 맨 앞 창으로(그래도 못 찾으면 CPU 안 셈), 성능 카운터 고장이면 프로세스 목록으로(bgCpu 로 알림), 성능 카운터 이름이 '이름_PID' 형식인 PC 도.
+- 테스트: C# 5·.NET 4.5 컴파일 검사(tests/cs5-check.ps1, 같은 이름 형식 충돌 검사 포함), 윈도우 PowerShell 5.1 호환 검사(tests/ps51-compat.ps1), 모의 실행 시나리오 6개 추가(desk60·stretch·qhdlink·hzaway·procfail·nogame), 화면 모드는 가짜 PcbDispGt 형식으로 진짜 함수까지, 게임 테스트 숨은 오류 검사, bgload 기준 조임, 악성 이름(XSS)·매장 현황 중복·심각도 검사. 일부러 넣은 버그 8개(맨 앞 창 거르기 제거·해상도 판정 끔·맨 앞 창 대체 끔·프로세스 목록 대체 끔·프레임 범위·CPU 기준 낮춤·숨은 예외·화면 함수 오류) 모두 잡음.
+- 검증: smoke 130개 모두 통과(모의 실행 31개 포함, 약 2분 20초).
+- 남은 일: 윈도우 실기에서 저장된 바탕 화면 모드(EnumDisplaySettings -2)·듀얼 모니터의 맨 앞 창 모니터·듀얼 모드 모니터 값 확인(여기서는 실행 불가).
+
 ## 전문 측정 프로그램 참고·분석 (2026-12-13)
 - 분석: PresentMon 원본(CsvOutput.cpp, main·v2.3.1)으로 버전별 CSV 열 이름 확인, CapFrameX 원본(FrametimeStatisticProvider·SampleBasedMovingAverage)으로 끊김·1% 최저·변동 정의 확인. 정의만 참고해 새로 구현(코드 복사 없음, CapFrameX 는 GPL).
 - game-test.ps1: PresentMode·SyncInterval·AllowsTearing·Dropped/DisplayedTime(NA)·AllInputToPhoton·CPUBusy·AnimationError 수집 → present{mode,vsync,tearing,droppedPct,displayedFps,animErrMs}, latency{med,p95}, cpuBusyPct. 끊김은 이동 평균(창 √평균×10, 3배 넘는 값은 앞 값으로) 2.5배·최소 25ms, stutterTimePct·below60Pct·smoothPct·roughPct. CPU Busy 85%↑+GPU Busy 75%↓ → CPU 병목. 측정 중 실시간 FPS(공유 모드로 CSV 이어 읽기, 줄 중간 끊김·BOM 처리, 가장 낮았던 FPS).

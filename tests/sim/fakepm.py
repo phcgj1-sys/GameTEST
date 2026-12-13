@@ -139,6 +139,8 @@ H = ('Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,Present
      'AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency')
 W(H + '\n')
 t0 = time.time(); q0 = time.monotonic_ns(); st = 0.0; i = 0; dwm_next = 0.0
+# bgload: 게임 말고 브라우저(chrome, pid 911)가 30fps 로 화면을 계속 그림(영상·광고)
+web_next = 0.0 if scen == 'bgload' else None
 
 
 def tval(s):
@@ -153,6 +155,12 @@ if scen == 'copyvsync':
 if scen == 'capped':
     # 게임 안 프레임 제한 117fps(목록에 없는 값): 제한기의 대기 시간이 CPU 바쁨으로 잡혀 CPU 99%·그래픽 45% → CPU 병목이 아님
     fps, gpu_share, cpu_share, jit = 117.0, 0.45, 0.99, 0.08
+if scen in ('lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink'):
+    # 화면이 60Hz 로 나오고 수직 동기화로 60fps(모니터는 144Hz까지 됨): 전체 화면 게임이 바꿈·늘린 해상도·케이블 한계는 전체 화면,
+    # desk60 은 바탕 화면이 60Hz 라 창 모드(테두리 없는 창) 게임이 따라감
+    mode, sync, tear, fps, gpu_share, cpu_share, jit = 'Hardware: Independent Flip', 1, 0, 60.0, 0.40, 0.35, 0.1
+    if scen == 'desk60':
+        mode = 'Composed: Flip'
 stutter_at = {5.0, 10.0, 15.0} if scen in ('basic', 'legacy') else set()  # 120ms 끊김 3번
 long_at, long_ms = {'pause': (8.0, 7000.0), 'hitch': (8.0, 1500.0)}.get(scen, (None, 0.0))
 # longfreeze: 8초에 6초 동안 게임 프레임이 아예 없음(진짜 PresentMon 은 4초 넘게 안 그린 창을 지웠다가 다시 잡아
@@ -179,6 +187,9 @@ while st < secs and not stopping[0]:
     while dwm_next <= st:
         W(f'dwm.exe,1234,0x0000000000000099,DXGI,1,0,0,Composed: Flip,{tval(dwm_next)},NA,16.6667,16.6667,0.05,1.0,1.0,{tval(dwm_next) if use_qpc else "%.4f" % dwm_next},16.6667,1.0,15.6667,0.1,1.0,1.0,15.6,0.0,0.0,NA,NA,NA\n')
         dwm_next += 1 / 60
+    while web_next is not None and web_next <= st:
+        W(f'chrome.exe,911,0x0000000000000777,DXGI,1,0,0,Composed: Flip,{tval(web_next)},NA,33.3333,33.3333,0.05,1.0,1.0,{tval(web_next) if use_qpc else "%.4f" % web_next},33.3333,2.0,31.3333,0.1,1.5,1.5,31.8,0.0,0.0,NA,NA,NA\n')
+        web_next += 1 / 30
     lag = t0 + st - time.time()
     while lag > 0 and not fast and not stopping[0]:
         time.sleep(min(lag, 0.05))

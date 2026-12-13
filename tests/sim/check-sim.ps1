@@ -7,7 +7,7 @@ if (-not ($IsLinux -or $IsMacOS)) { 'skip 모의 실행(리눅스·맥 pwsh 전�
 if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) { 'skip 모의 실행(python3 없음)'; exit 0 }
 # -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 이 안 되는 PC 의 경로. 두 계산이 똑같은지는 check-pmcalc.ps1 이 같은 CSV 로 봄)
 # pmcalc: C#·PowerShell 계산 비교(check-pmcalc.ps1)
-$all = @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'dup', 'basic-ps', 'pause-ps', 'longfreeze-ps', 'pmcalc', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd', 'pc-laptop')
+$all = @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'nogame', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'dup', 'basic-ps', 'pause-ps', 'longfreeze-ps', 'pmcalc', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd', 'pc-laptop')
 # -File 로 부르면 'basic,pause' 가 한 문자열로 와서 쉼표로 나눔. 모르는 이름은 알려 줌(조용히 건너뛰지 않게)
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $bad = @($Only | Where-Object { $all -notcontains $_ }); if ($bad.Count) { Write-Output ('  FAIL 모르는 시나리오: ' + ($bad -join ', ') + ' (가능: ' + ($all -join ', ') + ')'); exit 1 }
@@ -136,11 +136,13 @@ foreach ($r in $runs) {
   Expect ($x.console -notmatch 'Exception|오류가 발생|is not recognized') '콘솔에 예외 없음'
   Expect (-not @($x.procsLeft).Count) ('끝난 뒤 측정 도구가 남지 않음' + $(if (@($x.procsLeft).Count) { ': ' + (@($x.procsLeft) -join ', ') } else { '' }))
   Expect (-not @($x.tmpLeft).Count) ('임시 파일 정리' + $(if (@($x.tmpLeft).Count) { ': ' + (@($x.tmpLeft) -join ', ') } else { '' }))
+  # try/catch 로 조용히 넘긴 오류가 없어야 함(새 기능이 실제 PC 에서 몰래 빠지는 것을 잡음)
+  Expect (-not @($x.errors).Count) ('숨은 오류 없음' + $(if (@($x.errors).Count) { ': ' + ((@($x.errors) | Select-Object -First 6 | ForEach-Object { '{0}줄 {1}' -f $_.line, $_.msg }) -join ' / ') } else { '' }))
   $base = $r.s -replace '-ps$', ''
-  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'nonv')
+  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'nonv')
   # PresentMon 실행 방식: 새 버전은 표준 출력(측정 중에도 읽힘)+QPC 시각, 옛 버전(legacy)은 결과 파일. 둘 다 이 콘솔에서 창 없이(보안 경고 창 없음)
   $pmc = @($x.calls | Where-Object { $_.file -like 'PresentMon*' })
-  if ($base -in @('noadmin', 'nopm')) { Expect (-not $pmc.Count) 'PresentMon 실행 안 함' }
+  if ($base -in @('noadmin', 'nopm', 'nogame')) { Expect (-not $pmc.Count) 'PresentMon 실행 안 함' }
   elseif ($base -eq 'pmexit') { Expect ($pmc.Count -eq 1 -and $pmc[0].args -match '-output_file') ('도움말이 안 나오는 PresentMon 은 결과 파일 방식 (실제 {0})' -f $pmc[0].args) }
   elseif ($base -eq 'legacy') { Expect ($pmc.Count -eq 1 -and $pmc[0].args -match '-output_file' -and $pmc[0].args -notmatch 'output_stdout|qpc_time' -and $pmc[0].nnw) ('옛 PresentMon: 결과 파일 방식 (실제 {0})' -f $pmc[0].args) }
   elseif ($base -ne 'pmfail') { Expect ($pmc.Count -eq 1 -and $pmc[0].args -match '^-output_stdout -qpc_time ' -and $pmc[0].args -match '-session_name pcbang_game' -and $pmc[0].nnw -and $pmc[0].out -and $pmc[0].err) ('PresentMon: 표준 출력·QPC 시각·전용 세션·창 없이 (실제 {0})' -f $pmc[0].args) }
@@ -170,6 +172,13 @@ foreach ($r in $runs) {
       Expect (@($j.tl.power | Where-Object { $null -eq $_ }).Count -ge 1) '전력 [N/A] 초는 빈 칸으로 유지'
       Expect ($j.awayS -eq 0) ('게임 창이 계속 맨 앞 (awayS {0})' -f $j.awayS)
       Expect (-not (HasVerdict $j 'Alt\+Tab|멈춘')) '멈춤·자리 비움 판정 없음'
+      # 게임 중 화면 모드(5초마다 읽음): 144Hz = 모니터 최고 → 주사율 판정 없음. 함께 돈 프로그램은 2% 미만이거나 윈도우·측정 도구라 목록 없음
+      Expect ($j.hz -eq 144 -and $j.hzMax -eq 144 -and $j.resW -eq 1920 -and $j.resH -eq 1080) ('게임 화면 1920x1080 144Hz · 모니터 최고 144Hz (실제 {0}x{1} {2}Hz / {3})' -f $j.resW, $j.resH, $j.hz, $j.hzMax)
+      Expect ($j.hzDesk -eq 144 -and $j.deskW -eq 1920 -and $j.deskH -eq 1080) ('바탕 화면 1920x1080 144Hz (실제 {0}x{1} {2}Hz)' -f $j.deskW, $j.deskH, $j.hzDesk)
+      Expect (-not (HasVerdict $j 'Hz로 나옴|Hz까지만|주사율이')) '주사율 판정 없음'
+      Expect (-not @($j.bg).Count) ('함께 돈 프로그램 없음 (실제 {0})' -f ((@($j.bg) | ForEach-Object { $_.name }) -join ', '))
+      Expect ($j.bgCpu -eq 'perf') ('프로그램별 CPU 는 성능 카운터로 셈 (실제 {0})' -f $j.bgCpu)
+      Expect ($x.console -match '게임 화면: 1920x1080 144Hz \(모니터 최고 144Hz\)') '요약: 게임 화면 줄'
     }
     'copyvsync' {
       Expect ($j.present.mode -match 'Copy' -and $j.present.vsync -eq $true) '창 모드(복사)·수직 동기화 켜짐'
@@ -203,6 +212,93 @@ foreach ($r in $runs) {
       Expect ($j.fps.capFps -eq 117 -and (Between $j.fps.avg 116 118)) ('프레임 시간이 일정 → FPS 제한 117 (실제 {0}, 평균 {1})' -f $j.fps.capFps, $j.fps.avg)
       Expect ($j.bottleneck -match '^프레임 제한 117') ('병목: CPU 가 아니라 프레임 제한 (실제 {0})' -f $j.bottleneck)
       Expect (HasVerdict $j 'FPS가 117에 묶여') '판정: FPS 제한'
+    }
+    { $_ -in @('lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink') } {
+      # 화면이 60Hz 로 나옴(모니터는 144Hz까지): 원인별로 판정 하나씩, 60fps 를 FPS 제한·주사율보다 낮음으로 따로 알리지 않음
+      Expect ($j.hz -eq 60) ('게임 중 60Hz (실제 {0}Hz)' -f $j.hz)
+      Expect (-not (HasVerdict $j 'FPS가 60에 묶여|60Hz보다 낮음')) '60fps 를 FPS 제한·주사율보다 낮음으로 따로 알리지 않음'
+      Expect (@($j.verdicts | Where-Object { $_ -match 'Hz로 나옴|Hz까지만|주사율이' }).Count -eq 1) ('주사율 판정은 하나만 (실제 {0})' -f (@($j.verdicts | Where-Object { $_ -match 'Hz' }) -join ' / '))
+      Expect (Between $j.fps.avg 59 61) ('평균 60fps (실제 {0})' -f $j.fps.avg)
+      Expect ($j.bottleneck -match '^프레임 제한 60fps') ('병목: 60fps 제한(수직 동기화) (실제 {0})' -f $j.bottleneck)
+    }
+    'desk60' {
+      # 바탕 화면이 60Hz(저장된 바탕 화면 모드를 못 읽어 측정 전 값으로): 창 모드 게임이 따라감 → 바탕 화면 설정을 고치라고
+      Expect ($j.hzMax -eq 144 -and $j.hzDesk -eq 60) ('모니터 최고 144Hz · 바탕 화면 60Hz (실제 {0} / {1})' -f $j.hzMax, $j.hzDesk)
+      Expect (HasVerdict $j '^바탕 화면 주사율이 60Hz로 되어 있음\(모니터 최고 144Hz\) - 디스플레이 설정 → 고급 디스플레이 → 새로 고침 빈도를 144Hz로') '판정: 바탕 화면 주사율'
+      Expect (-not (HasVerdict $j '게임 화면이 60Hz로 나옴|선호하는 재생 빈도')) '게임 옵션·NVIDIA 재생 빈도 안내는 안 함'
+      Expect ($j.present.mode -eq 'Composed: Flip') '창 모드(테두리 없는 창)'
+      Expect ($x.console -match '게임 화면: 1920x1080 60Hz \(모니터 최고 144Hz\)') '요약: 게임 화면 줄'
+    }
+    'stretch' {
+      # 늘린 1280x960: 그 해상도에서는 모니터가 60Hz까지만(모니터 최고 144Hz, 바탕 화면 1920x1080 144Hz) → GPU 크기 조정(전체 화면) 안내
+      Expect ($j.resW -eq 1280 -and $j.resH -eq 960 -and $j.hzMax -eq 60 -and $j.hzMaxAny -eq 144 -and $j.hzDesk -eq 144 -and $j.deskW -eq 1920) ('1280x960 · 이 해상도 최고 60 · 모니터 최고 144 · 바탕 화면 1920 144 (실제 {0}x{1} {2}/{3} 바탕 {4} {5})' -f $j.resW, $j.resH, $j.hzMax, $j.hzMaxAny, $j.deskW, $j.hzDesk)
+      Expect (HasVerdict $j '^게임 해상도 1280x960에서는 모니터가 60Hz까지만 나옴\(모니터 최고 144Hz\) - NVIDIA 제어판 → 바탕 화면 크기 및 위치 조정 → 크기 조정 모드: 전체 화면, 크기 조정 수행: GPU') '판정: 늘린 해상도 → GPU 크기 조정'
+      Expect ($x.console -match '게임 화면: 1280x960 60Hz \(이 해상도 최고 60Hz · 모니터 최고 144Hz · 바탕 화면 144Hz\)') '요약: 이 해상도 최고·모니터 최고·바탕 화면'
+    }
+    'qhdlink' {
+      # 바탕 화면과 같은 QHD 해상도에서 60Hz까지만(1080p 는 144Hz): 크기 조정이 아니라 케이블·단자 안내
+      Expect ($j.resW -eq 2560 -and $j.hzMax -eq 60 -and $j.hzMaxAny -eq 144 -and $j.deskW -eq 2560 -and $j.deskH -eq 1440) ('QHD · 이 해상도 최고 60 · 다른 해상도 144 · 바탕 화면 QHD (실제 {0} {1}/{2} 바탕 {3}x{4})' -f $j.resW, $j.hzMax, $j.hzMaxAny, $j.deskW, $j.deskH)
+      Expect (HasVerdict $j '^바탕 화면과 같은 해상도 2560x1440에서 60Hz까지만 나옴\(다른 해상도는 144Hz까지\) - 케이블·단자 한계일 수 있음: DP 케이블') '판정: 케이블·단자'
+      Expect (-not (HasVerdict $j '크기 조정')) '크기 조정 안내는 안 함'
+    }
+    'hzaway' {
+      # lowhz 인데 측정 대부분(3~16초) 다른 창이 맨 앞이고 그동안 화면은 바탕 화면 144Hz: 게임 창이 맨 앞일 때 읽은 60Hz 를 써야 함
+      Expect ($j.hzMax -eq 144 -and $j.hzDesk -eq 144) ('모니터 최고 144Hz · 바탕 화면 144Hz (실제 {0} / {1})' -f $j.hzMax, $j.hzDesk)
+      Expect (HasVerdict $j '^게임 화면이 60Hz로 나옴\(바탕 화면 144Hz, 모니터 최고 144Hz\)') '판정: 게임 창이 맨 앞일 때 읽은 60Hz'
+      Expect (Between $j.awayS 13 15) ('게임 창이 뒤에 있던 시간 14초 (실제 {0})' -f $j.awayS)
+    }
+    'lowhz' {
+      # 전체 화면 게임이 60Hz로 바꿈(바탕 화면은 144Hz): 게임 옵션·NVIDIA 재생 빈도 안내, 바탕 화면 값(144)이 아니라 게임 중 값
+      Expect ($j.hzMax -eq 144 -and $j.hzDesk -eq 144) ('모니터 최고 144Hz · 바탕 화면 144Hz (실제 {0} / {1})' -f $j.hzMax, $j.hzDesk)
+      Expect (HasVerdict $j '^게임 화면이 60Hz로 나옴\(바탕 화면 144Hz, 모니터 최고 144Hz\) - 게임 옵션의 화면 주사율') '판정: 게임 화면 60Hz'
+      Expect ($x.console -match '게임 화면: 1920x1080 60Hz \(모니터 최고 144Hz · 바탕 화면 144Hz\)') '요약: 게임 화면 줄(바탕 화면 함께)'
+      Expect ($j.present.mode -eq 'Hardware: Independent Flip' -and $j.present.vsync -eq $true) '전체 화면(독립 플립)·수직 동기화'
+    }
+    'bgload' {
+      # 함께 돈 프로그램: 백신 검사 CPU 25%, 브라우저 CPU 6%(두 프로세스 합)·화면 30fps, 안티치트 12%(목록엔 있지만 끄라고 안 함),
+      # 인스턴트 리플레이 영상 인코더 8%(게임 자신의 1% 는 빠짐). 윈도우(svchost·WmiPrvSE)·이 프로그램(pwsh)·게임은 목록에 없음
+      $bgN = @($j.bg | ForEach-Object { $_.name })
+      $mm = @($j.bg | Where-Object { $_.name -eq 'MsMpEng' })[0]; $ch = @($j.bg | Where-Object { $_.name -eq 'chrome' })[0]
+      $ac = @($j.bg | Where-Object { $_.name -eq 'vgc' })[0]; $nv = @($j.bg | Where-Object { $_.name -eq 'NVIDIA Share' })[0]
+      Expect ($mm -and (Between $mm.cpu 22 28) -and $mm.label -eq 'Windows 보안 검사') ('백신 검사 CPU 약 25% (실제 {0})' -f $mm.cpu)
+      Expect ($ch -and (Between $ch.cpu 4.5 7.5) -and (Between $ch.fps 28.5 31.5)) ('브라우저: 두 프로세스 CPU 합 약 6%·측정 시간 안의 화면 약 30fps (실제 {0}%, {1}fps)' -f $ch.cpu, $ch.fps)
+      Expect ($ac -and $ac.ac -eq $true -and (Between $ac.cpu 10 14)) ('안티치트는 목록에 표시만 (실제 {0}%)' -f $ac.cpu)
+      Expect ($nv -and (Between $nv.enc 7 9)) ('영상 인코더 약 8% (실제 {0})' -f $nv.enc)
+      Expect (-not ($bgN | Where-Object { $_ -match '^(svchost|WmiPrvSE|pwsh|TslGame|sleep|explorer|dwm)$' })) ('윈도우·이 프로그램·게임·2% 미만은 목록에 없음 (목록 {0})' -f ($bgN -join ', '))
+      Expect (HasVerdict $j 'CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 2\d(\.\d)?% - ') '판정: 백신 검사 CPU만(10% 넘는 것만, 브라우저 6% 는 아님)'
+      Expect ($j.bgCpu -eq 'perf') ('프로그램별 CPU 는 성능 카운터로 셈 (실제 {0})' -f $j.bgCpu)
+      Expect (-not (HasVerdict $j 'vgc|BlackCipher|GameMon')) '판정에 안티치트 없음'
+      # 넥슨 게임 보안·게임가드는 성능 카운터 이름에 .aes·.des 가 남아도 안티치트로 알아봄(이름은 그대로 보여 줌)
+      $bc = @($j.bg | Where-Object { $_.name -eq 'BlackCipher64.aes' })[0]; $gg = @($j.bg | Where-Object { $_.name -eq 'GameMon64.des' })[0]
+      Expect ($bc -and $bc.ac -eq $true -and $bc.label -eq '넥슨 게임 보안 안티치트' -and $gg -and $gg.ac -eq $true -and $gg.label -eq '게임가드 안티치트') ('.aes·.des 안티치트 (BlackCipher64.aes ac={0} {1} / GameMon64.des ac={2} {3})' -f $bc.ac, $bc.label, $gg.ac, $gg.label)
+      Expect (HasVerdict $j '영상 인코더\(녹화·방송\)를 쓰는 프로그램: NVIDIA Share\(NVIDIA 앱 오버레이·녹화\) 8%') '판정: 녹화(영상 인코더)'
+      Expect (HasVerdict $j '화면을 계속 그린 프로그램: chrome\(웹 브라우저\) 약 30fps') '판정: 화면을 그린 다른 프로그램'
+      Expect ($j.app -eq 'TslGame.exe' -and (Between $j.fps.avg 135 146)) ('게임은 그대로 TslGame (실제 {0}, {1}fps)' -f $j.app, $j.fps.avg)
+      Expect ($x.console -match '측정 중 함께 돈 프로그램: MsMpEng\(Windows 보안 검사\) CPU') '요약: 함께 돈 프로그램 줄'
+    }
+    'procfail' {
+      # 성능 카운터가 고장 난 PC: 프로세스 목록(Get-Process)으로 대신 세어 bgload 와 같은 프로그램을 찾고, 그렇게 셌다고 알림
+      $bgN = @($j.bg | ForEach-Object { $_.name })
+      $mm = @($j.bg | Where-Object { $_.name -eq 'MsMpEng' })[0]; $ch = @($j.bg | Where-Object { $_.name -eq 'chrome' })[0]
+      $ac = @($j.bg | Where-Object { $_.name -eq 'vgc' })[0]; $nv = @($j.bg | Where-Object { $_.name -eq 'NVIDIA Share' })[0]
+      Expect ($j.bgCpu -eq 'proc') ('프로그램별 CPU 를 프로세스 목록으로 셈 (실제 {0})' -f $j.bgCpu)
+      Expect ($mm -and (Between $mm.cpu 22 28) -and $mm.label -eq 'Windows 보안 검사') ('백신 검사 CPU 약 25% (실제 {0})' -f $mm.cpu)
+      Expect ($ch -and (Between $ch.cpu 4.5 7.5)) ('브라우저 두 프로세스 합 약 6% (실제 {0})' -f $ch.cpu)
+      Expect ($ac -and $ac.ac -eq $true) '안티치트는 목록에 표시만'
+      Expect ($nv -and (Between $nv.enc 7 9)) ('영상 인코더 약 8% - 이름은 프로세스 목록에서 (실제 {0})' -f $nv.enc)
+      Expect (-not ($bgN | Where-Object { $_ -match '^(svchost|WmiPrvSE|pwsh|TslGame|sleep|explorer)$' })) ('윈도우·이 프로그램·게임은 목록에 없음 (목록 {0})' -f ($bgN -join ', '))
+      Expect (HasVerdict $j 'CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 2\d(\.\d)?% - ') '판정: 백신 검사 CPU'
+      Expect ($x.console -match '프로세스 목록으로 셌어요') '요약: 프로세스 목록으로 셌다는 안내'
+    }
+    'nogame' {
+      # 그래픽 엔진 성능 카운터·PresentMon·화면 모드 모두 없는 PC: 측정 내내 맨 앞이던 창의 프로그램(sleep)을 게임으로 봄
+      #  → 게임 자신(성능 카운터 이름 TslGame, CPU 60%)을 함께 돈 프로그램·CPU 판정에 넣지 않음
+      Expect ($j.app -eq 'sleep.exe') ('맨 앞 창으로 찾은 게임 (실제 {0})' -f $j.app)
+      Expect (-not @($j.bg | Where-Object { $_.name -match '^(TslGame|sleep)$' }).Count) ('게임 자신은 함께 돈 프로그램이 아님 (목록 {0})' -f ((@($j.bg) | ForEach-Object { '{0} {1}%' -f $_.name, $_.cpu }) -join ', '))
+      Expect (-not (HasVerdict $j 'CPU를 많이 씀')) 'CPU 판정 없음'
+      Expect ($j.pmNote -match '내려받지') ('FPS 못 잰 이유 (실제 {0})' -f $j.pmNote)
+      Expect ($j.hz -eq 144 -and $null -eq $j.hzMax -and $null -eq $j.hzDesk) ('화면 모드를 못 읽으면 그래픽 정보의 주사율만 (실제 {0}Hz / {1})' -f $j.hz, $j.hzMax)
+      Expect ($x.console -notmatch '게임 화면:') '요약에 게임 화면 줄 없음'
     }
     'legacy' {
       Expect ((Between $j.fps.avg 135 146) -and $j.fps.stutters -eq 3) ('옛 PresentMon 도 평균·끊김 (실제 {0}, {1})' -f $j.fps.avg, $j.fps.stutters)
