@@ -522,7 +522,7 @@ try {
   $sysLd = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $sysDrv) | Select-Object -First 1
   if ($sysLd -and [double]$sysLd.Size -gt 0) {
     $result.sysFreePct = [int][math]::Round([double]$sysLd.FreeSpace / [double]$sysLd.Size * 100)
-    $result.lowDisk = ($result.sysFreePct -lt 15)
+    $result.lowDisk = ($result.sysFreePct -lt 10)
   }
 } catch {}
 
@@ -837,10 +837,22 @@ try {
   elseif ($result.ramXmpOff -eq $false) { [void]$oks.Add(("메모리 속도 정상 ({0}MT/s)" -f $result.ramSpeed)) }
   elseif ($result.ramXmpLocked) { [void]$oks.Add(("메모리 {0}MT/s - 이 보드 칩셋은 메모리 오버클럭(XMP)을 지원하지 않아 기본 속도로 동작(정상)" -f $result.ramSpeed)) }
   # 재부팅 대기
-  if ($result.rebootPending) { [void]$warns.Add('윈도우 업데이트 후 재부팅 대기 중') }
+  # 노하드는 재부팅하면 서버 이미지로 돌아가 이 표시가 남을 수 있어 참고로만(웹 앱과 같게)
+  if ($result.rebootPending) {
+    if ($result.diskless) { [void]$oks.Add('재부팅 대기 표시 있음 - 노하드: 업데이트는 서버 이미지(수퍼 PC)에서 적용·재부팅(참고)') }
+    else { [void]$warns.Add('윈도우 업데이트 후 재부팅 대기 중 - 영업 전 재부팅') }
+  }
   # 디스크 여유 공간
-  if ($result.lowDisk) { [void]$warns.Add(("{0} 드라이브 여유 공간 {1}% (15% 미만)" -f $sysDrv, $result.sysFreePct)) }
-  elseif ($null -ne $result.sysFreePct) { [void]$oks.Add(("{0} 드라이브 여유 공간 {1}%" -f $sysDrv, $result.sysFreePct)) }
+  # 드라이브마다 10% 미만이면(웹 앱과 같은 기준). 노하드 드라이브는 서버 이미지·게임 디스크라 참고로만
+  $lowDrv = 0
+  foreach ($dk in $disks) {
+    if (-not $dk.size -or $null -eq $dk.free -or ($dk.free / $dk.size) -ge 0.1) { continue }
+    $lowDrv++
+    $dkTxt = ("{0} 드라이브 여유 공간 {1}GB ({2}%)" -f $dk.name, $dk.free, [int][math]::Round($dk.free / $dk.size * 100))
+    if ($result.diskless) { [void]$oks.Add($dkTxt + ' - 노하드: 좌석에서 지우지 말고 노하드 서버에서 정리(참고)') }
+    else { [void]$warns.Add($dkTxt + ' - 게임 패치가 실패할 수 있어요, 필요 없는 파일·게임 정리') }
+  }
+  if (-not $lowDrv -and $null -ne $result.sysFreePct) { [void]$oks.Add(("{0} 드라이브 여유 공간 {1}%" -f $sysDrv, $result.sysFreePct)) }
   foreach ($pd in $physDisks) { if ($pd.health -and $pd.health -notmatch '^(Healthy|OK|Unknown)$') { [void]$warns.Add(("디스크 상태 이상: {0} ({1})" -f $pd.name, $pd.health)) } }
   # 그래픽 드라이버 날짜 (주 그래픽카드)
   $mainGpu = $null
@@ -865,6 +877,9 @@ try {
   elseif ($result.mouseAccel -eq $false) { [void]$oks.Add('마우스 가속 꺼짐') }
   # 메모리 사용량
   if ($result.memUsedPct -gt 85) { [void]$warns.Add(("메모리 사용 {0}% - 백그라운드 프로그램 확인" -f $result.memUsedPct)) }
+  # 백그라운드 프로그램 CPU(웹 앱과 같은 기준 25%, 점검 프로그램 자신은 이미 빠짐)
+  $tp0 = @($result.topProcs)[0]
+  if ($tp0 -and $tp0.pct -ge 25) { [void]$warns.Add(("백그라운드 프로그램이 CPU를 많이 씀: {0} {1}% - 모르는 프로그램이면 작업 관리자에서 확인(채굴·광고 프로그램일 수 있음)" -f $tp0.name, [int]$tp0.pct)) }
   # 게이트웨이
   $gwp = $null
   foreach ($pp in $pings) { if ($pp.isGateway) { $gwp = $pp; break } }

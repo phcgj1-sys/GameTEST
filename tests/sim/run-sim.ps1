@@ -98,6 +98,6 @@ $res = Get-ChildItem (Join-Path $work 'home/Desktop') -Filter 'game-seat-7-*.txt
 $o = $null; $codeLen = 0
 if ($res) { $txt = [IO.File]::ReadAllText($res.FullName).Trim(); $codeLen = $txt.Length; $o = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($txt.Substring(9))) | ConvertFrom-Json }
 $clip = ''; if (Test-Path $env:CLIP_OUT) { $clip = ([IO.File]::ReadAllText($env:CLIP_OUT)).Trim() }
-$outObj = [pscustomobject]@{ scenario = $Scenario; exit = $exitCode; secs = [math]::Round($sw.Elapsed.TotalSeconds, 1); work = $work; resultFile = [bool]$res; fast = [bool]('PcbPm' -as [type]); codeLen = $codeLen; clipSame = ($clip -and $res -and $clip -eq $txt); console = ([IO.File]::ReadAllText($con)); json = $o }
+$outObj = [pscustomobject]@{ scenario = $Scenario; exit = $exitCode; secs = [math]::Round($sw.Elapsed.TotalSeconds, 1); work = $work; resultFile = [bool]$res; code = $txt; fast = [bool]('PcbPm' -as [type]); codeLen = $codeLen; clipSame = ($clip -and $res -and $clip -eq $txt); console = ([IO.File]::ReadAllText($con)); json = $o }
 $js = $outObj | ConvertTo-Json -Depth 10
 if ($Out) { [IO.File]::WriteAllText($Out, $js) } else { $js }

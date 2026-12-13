@@ -1,11 +1,15 @@
 ﻿# 실전 게임 테스트 모의 실행 검사(리눅스·맥 pwsh 7 + python3): 시나리오를 동시에 돌리고 결과 코드를 확인해요.
-# 사용: pwsh -NoProfile -File tests/sim/check-sim.ps1 [-Seconds 20] [-Only basic,pause]   (실패가 있으면 종료 코드 1)
-param([int]$Seconds = 20, [string[]]$Only = @())
+# PC 점검 프로그램(pc-check.ps1) 시나리오는 pc- 로 시작해요(run-pccheck.ps1).
+# 사용: pwsh -NoProfile -File tests/sim/check-sim.ps1 [-Seconds 20] [-Only basic,pause] [-CodesOut 결과코드.json]   (실패가 있으면 종료 코드 1)
+param([int]$Seconds = 20, [string[]]$Only = @(), [string]$CodesOut = '')
 $ErrorActionPreference = 'Stop'
 if (-not ($IsLinux -or $IsMacOS)) { 'skip 모의 실행(리눅스·맥 pwsh 전용)'; exit 0 }
 if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) { 'skip 모의 실행(python3 없음)'; exit 0 }
 # -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 방식과 결과가 똑같아야 함)
-$all = @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'basic-ps', 'copyvsync-ps', 'pause-ps')
+$all = @('basic', 'copyvsync', 'pause', 'hitch', 'away', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'basic-ps', 'copyvsync-ps', 'pause-ps', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd')
+# -File 로 부르면 'basic,pause' 가 한 문자열로 와서 쉼표로 나눔. 모르는 이름은 알려 줌(조용히 건너뛰지 않게)
+$Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$bad = @($Only | Where-Object { $all -notcontains $_ }); if ($bad.Count) { Write-Output ('  FAIL 모르는 시나리오: ' + ($bad -join ', ') + ' (가능: ' + ($all -join ', ') + ')'); exit 1 }
 $scen = @($all | Where-Object { -not $Only.Count -or $Only -contains $_ })
 $pw = (Get-Process -Id $PID).Path
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('gtcheck_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -13,7 +17,10 @@ New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 $runs = foreach ($s in $scen) {
   $o = Join-Path $tmp ($s + '.json'); $lg = Join-Path $tmp ($s + '.log')
   $psi = New-Object Diagnostics.ProcessStartInfo $pw
-  foreach ($a in @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'run-sim.ps1'), '-Scenario', $s, '-Seconds', $Seconds, '-Out', $o)) { $psi.ArgumentList.Add([string]$a) }
+  $runArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'run-sim.ps1'), '-Scenario', $s, '-Seconds', $Seconds, '-Out', $o)
+  if ($s -like 'pc-*') { $runArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'run-pccheck.ps1'), '-Scenario', ($s -replace '^pc-', ''), '-Out', $o) }
+  foreach ($a in $runArgs) { $psi.ArgumentList.Add([string]$a) }
+  $psi.Environment['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
   $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
   $p = [Diagnostics.Process]::Start($psi)
   # 출력 버퍼가 차서 멈추지 않게 비동기로 읽어 둠
@@ -41,6 +48,45 @@ foreach ($r in $runs) {
   $x = Get-Content -Raw $r.out | ConvertFrom-Json
   $j = $x.json
   Expect ($x.exit -eq 0) ('종료 코드 0 (실제 {0}, {1}초)' -f $x.exit, $x.secs)
+  if ($r.s -like 'pc-*') {
+    $j = $x.json
+    Expect ($x.resultFile -and $j) '결과 파일(pc-check-result.txt)·결과 코드'
+    Expect ($x.shareSame -and $x.clipSame) '공유 폴더 seat-7.txt·클립보드에 같은 결과 코드'
+    Expect (-not @($x.errors).Count) ('숨은 오류 없음' + $(if (@($x.errors).Count) { ': ' + ((@($x.errors) | ForEach-Object { '{0}줄 {1}' -f $_.line, $_.msg }) -join ' / ') } else { '' }))
+    if (-not $j) { continue }
+    Expect ($j.v -eq 2 -and $j.seat -eq 7 -and $j.computer -eq 'PC-007') '버전·좌석(컴퓨터 이름 PC-007 → 7번)'
+    Expect (@($j.pings).Count -eq 6 -and @($j.tcp).Count -eq 7) ('핑 6곳·TCP 7곳 (실제 {0}·{1})' -f @($j.pings).Count, @($j.tcp).Count)
+    $cf = @($j.pings | Where-Object { $_.host -eq '1.1.1.1' })[0]; Expect ($cf.recv -eq 0 -and $cf.sent -eq 5 -and $cf.loss -eq 100) '응답 없는 핑 대상은 5번만 보내고 손실 100%'
+    $rb = @($j.tcp | Where-Object { $_.host -eq 'www.roblox.com' })[0]; Expect ($rb.ok -eq $false -and @($j.tcp | Where-Object { $_.ok }).Count -eq 6) 'TCP: 이름 못 푼 서버만 실패'
+    $ws = @($j.warns)
+    switch ($r.s) {
+      'pc-basic' {
+        Expect ($j.cpu -eq 'Intel(R) Core(TM) i5-14400F' -and $j.cores -eq 10 -and $j.threads -eq 16 -and $j.board -match 'B760') 'CPU·메인보드'
+        Expect ($j.gpus[0].vram -eq 8 -and $j.gpus[0].driverDate -and $j.gpuLive.tempC -eq 45 -and $j.gpuLive.pcieWidth -eq 8) '그래픽: 레지스트리 VRAM 8GB·드라이버 날짜·nvidia-smi 실시간'
+        Expect ($j.displays[0].name -eq 'Samsung LS24AG32' -and $j.displays[0].hz -eq 60 -and $j.displays[0].maxHz -eq 144) ('모니터 이름·60Hz/최대 144Hz (실제 {0} {1}/{2})' -f $j.displays[0].name, $j.displays[0].hz, $j.displays[0].maxHz)
+        Expect ($j.ramSpeed -eq 2133 -and $j.ramRated -eq 3200 -and $j.ramXmpOff -eq $true) 'XMP 꺼짐(2133/정격 3200)'
+        Expect ($j.power -eq '균형 조정' -and $j.secureBoot -eq '켜짐' -and $j.tpm -match '2\.0' -and $j.rebootPending -eq $true -and $j.mouseAccel -eq $true) '전원·보안 부팅·TPM·재부팅 대기·마우스 가속'
+        Expect (@($j.mice) -contains 'Logitech G102 LIGHTSYNC Gaming Mouse') ('마우스 이름(제조사+장치 설명) (실제 {0})' -f (@($j.mice) -join ','))
+        $tp = @($j.topProcs)
+        Expect ($tp[0].name -eq 'xmrig' -and (Between $tp[0].pct 30 41) -and -not @($tp | Where-Object { $_.name -in @('pwsh', 'Idle', 'notepad', 'svchost') }).Count) ('CPU 많이 쓰는 프로그램: 2초 사이 차이, 자기 자신·Idle·PID 재사용 빼기 (실제 {0})' -f (($tp | ForEach-Object { '{0} {1}%' -f $_.name, $_.pct }) -join ', '))
+        foreach ($pat in @('60Hz로 설정됨', '고성능으로', 'XMP', '재부팅 대기', '여유 공간', '드라이버가 오래됨', 'PL1', '포인터 정밀도', 'CPU를 많이 씀: xmrig')) { Expect (@($ws | Where-Object { $_ -match $pat }).Count -eq 1) ('손볼 곳: ' + $pat) }
+      }
+      'pc-good' {
+        Expect ($ws.Count -eq 0 -and $x.console -match '특별히 손볼 곳이 없어요') ('손볼 곳 없음 (실제 {0})' -f ($ws -join ' / '))
+        Expect ($j.ramXmpOff -eq $false -and $j.ramSpeed -eq 6000 -and $j.power -eq '고성능') 'XMP 켜짐·고성능(영문 윈도우 이름도)'
+      }
+      'pc-diskless' {
+        Expect ($j.diskless -eq $true -and $j.disklessWhy -match 'iSCSI') ('노하드 추정 (실제 {0})' -f $j.disklessWhy)
+        Expect (-not @($ws | Where-Object { $_ -match '여유 공간|재부팅' }).Count) '노하드는 디스크 여유·재부팅 대기를 손볼 곳에 넣지 않음(서버 이미지 쪽, 웹 앱과 같게)'
+      }
+      'pc-amd' {
+        Expect ($null -eq $j.gpuLive -and $j.gpus[0].name -eq 'AMD Radeon RX 7600') 'AMD: nvidia-smi 없음'
+        $gw = @($j.pings | Where-Object { $_.isGateway })[0]; Expect ($gw.loss -eq 25 -and @($ws | Where-Object { $_ -match '게이트웨이 핑 불안정' }).Count -eq 1) ('게이트웨이 손실 25% 판정 (실제 {0}%)' -f $gw.loss)
+        Expect ($j.secureBoot -eq '확인 불가') '보안 부팅 값을 못 읽으면 확인 불가'
+      }
+    }
+    continue
+  }
   Expect ($x.resultFile -and $j) '바탕 화면 결과 파일·결과 코드'
   Expect $x.clipSame '클립보드(clip.exe 대체)에 같은 결과 코드'
   if (-not $j) { continue }
@@ -110,6 +156,12 @@ foreach ($r in $runs) {
       Expect ($j.gpu.utilAvg -ge 90) ('그래픽 사용률은 성능 카운터로 (실제 {0})' -f $j.gpu.utilAvg)
     }
   }
+}
+# 결과 코드 모아 내보내기(smoke 가 웹 앱에 넣어 봄)
+if ($CodesOut) {
+  $codes = [ordered]@{}
+  foreach ($r in $runs) { if (Test-Path $r.out) { $c = (Get-Content -Raw $r.out | ConvertFrom-Json).code; if ($c) { $codes[$r.s] = $c } } }
+  [IO.File]::WriteAllText($CodesOut, ($codes | ConvertTo-Json -Compress))
 }
 # C# 방식과 PowerShell 방식의 결과가 똑같은지(프레임에서 나온 값 전부)
 foreach ($r in @($runs | Where-Object { $_.s -match '-ps$' })) {

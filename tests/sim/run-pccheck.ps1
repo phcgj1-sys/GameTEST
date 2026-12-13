@@ -1,0 +1,190 @@
+﻿# PC 점검 프로그램 모의 실행(리눅스·맥 pwsh 7 전용): 윈도우에만 있는 명령(CIM·레지스트리·서비스·네트워크·핑·모니터 목록)을
+# 가짜로 바꾸고 pc-check.ps1 전체를 콘솔 모드로 끝까지 실행해 결과 코드(JSON)와 숨은 오류($Error)를 꺼내요.
+# 사용: pwsh -NoProfile -File tests/sim/run-pccheck.ps1 -Scenario basic [-Out 결과.json]
+# 시나리오: basic(손볼 곳 여러 개) good(정상) diskless(노하드·iSCSI) amd(라데온·nvidia-smi 없음·네트워크 나쁨)
+param([string]$Script = '', [string]$Scenario = 'basic', [string]$Out = '')
+$ErrorActionPreference = 'Stop'
+$simDir = $PSScriptRoot
+if (-not $Script) { $Script = Join-Path $simDir '../../pc-check.ps1' }
+$work = Join-Path ([IO.Path]::GetTempPath()) ('pcsim_' + $Scenario + '_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$bin = Join-Path $work 'bin'; $share = Join-Path $work 'share'
+New-Item -ItemType Directory -Path $work, $bin, $share, (Join-Path $work 'home/Desktop'), (Join-Path $work 'win') -Force | Out-Null
+if ($Scenario -ne 'amd') { Copy-Item (Join-Path $simDir 'fake-nvidia-smi.py') (Join-Path $bin 'nvidia-smi.exe') }
+Copy-Item (Join-Path $simDir 'fake-clip.sh') (Join-Path $bin 'clip.exe')
+& chmod +x (Join-Path $bin '*')
+
+$src = [IO.File]::ReadAllText($Script)
+function Patch([string]$old, [string]$new) {
+  if (-not $script:src.Contains($old)) { throw ('patch target not found: ' + $old.Substring(0, [math]::Min(60, $old.Length))) }
+  $script:src = $script:src.Replace($old, $new)
+}
+Patch '[System.Drawing.FontStyle]::Bold' "'Bold'"
+# 핑·DNS·TCP·모니터 목록(user32)은 가짜 객체로(줄 수는 그대로)
+Patch '$pinger = New-Object System.Net.NetworkInformation.Ping' '$pinger = $global:pcsimPinger'
+Patch '[System.Net.Dns]::GetHostAddressesAsync($h[1])' '(& $global:pcsimDns $h[1])'
+Patch '$c.ConnectAsync($ip, 443)' '$c.ConnectAsync($ip, $global:pcsimPort)'
+Patch 'foreach ($ln in [PcbDisp]::List())' 'foreach ($ln in $global:pcsimDisp)'
+# 공유 폴더 시간 초과 때 프로세스를 끝내 버리면 모의 실행 결과를 못 남김
+Patch 'if ($timedOutJobs) { [Environment]::Exit(0) }' 'if ($timedOutJobs) { exit 0 }'
+$copy = Join-Path $work 'pc-check.ps1'
+[IO.File]::WriteAllText($copy, $src, (New-Object System.Text.UTF8Encoding($true)))
+
+$env:HOME = Join-Path $work 'home'; $env:CLIP_OUT = Join-Path $work 'clip.txt'; $env:windir = Join-Path $work 'win'; $env:ProgramFiles = Join-Path $work 'pf'
+$env:COMPUTERNAME = 'PC-007'; $env:PATH = $bin + ':' + $env:PATH; Remove-Item Env:PCB_BAT -ErrorAction SilentlyContinue
+$S = $Scenario
+
+# ---------- 시나리오별 가짜 PC ----------
+$now = Get-Date
+$cpuName = 'Intel(R) Core(TM) i5-14400F'; $board = @('ASUSTeK COMPUTER INC.', 'PRIME B760M-A D4')
+$gpuName = 'NVIDIA GeForce RTX 4060'; $drvDate = $now.AddDays(-500); $drvVer = '32.0.15.6603'
+$disp = @('\\.\DISPLAY1|NVIDIA GeForce RTX 4060|1920|1080|60|144|165|1|\\?\DISPLAY#SAM7123#5&1a2b3c&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}|Generic PnP Monitor')
+$ram = @(@{ Capacity = 8GB; Speed = 3200; ConfiguredClockSpeed = 2133; PartNumber = 'F4-3200C16-8GVKB   ' }, @{ Capacity = 8GB; Speed = 3200; ConfiguredClockSpeed = 2133; PartNumber = 'F4-3200C16-8GVKB   ' })
+$plan = '전원 구성표 GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (균형 조정)'
+$cFree = 40GB; $phys = @(@{ FriendlyName = 'Samsung SSD 980 1TB'; MediaType = 4; BusType = 17; HealthStatus = 0; OperationalStatus = @(2); Size = 1000GB })
+$reg = @{ mouseSpeed = '1'; reboot = $true; secureBoot = 1 }
+$gwLossEvery = 0; $gwRtt = 1
+if ($S -eq 'good') {
+  $cpuName = 'AMD Ryzen 5 7500F 6-Core Processor'; $board = @('Micro-Star International Co., Ltd.', 'PRO B650M-A WIFI (MS-7E26)'); $drvDate = $now.AddDays(-30)
+  $disp = @('\\.\DISPLAY1|NVIDIA GeForce RTX 4060|1920|1080|144|144|165|1|\\?\DISPLAY#SAM7123#5&1a2b3c&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}|Generic PnP Monitor')
+  $ram = @(@{ Capacity = 16GB; Speed = 4800; ConfiguredClockSpeed = 6000; PartNumber = 'F5-6000J3038F16G' }, @{ Capacity = 16GB; Speed = 4800; ConfiguredClockSpeed = 6000; PartNumber = 'F5-6000J3038F16G' })
+  $plan = 'Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)'; $cFree = 300GB; $reg = @{ mouseSpeed = '0'; reboot = $false; secureBoot = 1 }
+}
+if ($S -eq 'diskless') {
+  $phys = @(@{ FriendlyName = 'CCBoot iSCSI Disk'; MediaType = 0; BusType = 9; HealthStatus = 0; OperationalStatus = @(2); Size = 120GB }); $cFree = 6GB
+}
+if ($S -eq 'amd') {
+  $gpuName = 'AMD Radeon RX 7600'; $drvVer = '31.0.24027.1012'; $drvDate = $now.AddDays(-60)
+  $disp = @('\\.\DISPLAY1|AMD Radeon RX 7600|2560|1440|165|165|165|1|\\?\DISPLAY#GSM5BBF#5&2b3c4d&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}|Generic PnP Monitor')
+  $gwLossEvery = 4; $gwRtt = 9; $reg = @{ mouseSpeed = '0'; reboot = $false; secureBoot = $null }
+}
+$global:pcsimDisp = $disp
+
+function global:U16A([string]$t) { [uint16[]](@([int[]][char[]]$t) + @(0, 0)) }
+$global:pcsimCim = @{
+  'Win32_Processor' = @([pscustomobject]@{ Name = $cpuName + '   '; NumberOfCores = 10; NumberOfLogicalProcessors = 16; MaxClockSpeed = 2500; LoadPercentage = 9 })
+  'Win32_BaseBoard' = @([pscustomobject]@{ Manufacturer = $board[0]; Product = $board[1] })
+  'Win32_VideoController' = @([pscustomobject]@{ Name = $gpuName; AdapterRAM = 4293918720; DriverVersion = $drvVer; DriverDate = $drvDate; CurrentRefreshRate = [int]($disp[0].Split('|')[4]); CurrentHorizontalResolution = [int]($disp[0].Split('|')[2]); CurrentVerticalResolution = [int]($disp[0].Split('|')[3]) })
+  'WmiMonitorID' = @([pscustomobject]@{ ManufacturerName = (U16A 'SAM'); UserFriendlyName = (U16A 'LS24AG32'); ProductCodeID = (U16A '7123'); InstanceName = 'DISPLAY\SAM7123\5&1a2b3c&0&UID4352_0' })
+  'Win32_PhysicalMemory' = @($ram | ForEach-Object { [pscustomobject]$_ })
+  'Win32_ComputerSystem' = @([pscustomobject]@{ TotalPhysicalMemory = 16GB })
+  'Win32_OperatingSystem' = @([pscustomobject]@{ BuildNumber = '22631'; Caption = 'Microsoft Windows 11 Pro'; OSArchitecture = '64비트'; LastBootUpTime = $now.AddHours(-30); TotalVisibleMemorySize = 16000000; FreePhysicalMemory = 6000000 })
+  'MSFT_PhysicalDisk' = @($phys | ForEach-Object { [pscustomobject]$_ })
+  'Win32_Tpm' = @([pscustomobject]@{ SpecVersion = '2.0, 0, 1.59' })
+  'Win32_DeviceGuard' = @([pscustomobject]@{ SecurityServicesRunning = @(0) })
+  'Win32_PointingDevice' = @([pscustomobject]@{ PNPDeviceID = 'HID\VID_046D&PID_C092&MI_00\7&2D1F0B3&0&0000'; Name = 'HID 규격 마우스' })
+  'Win32_Keyboard' = @([pscustomobject]@{ PNPDeviceID = 'HID\VID_3434&PID_0281&MI_00\7&11AA22&0&0000'; Name = 'HID 키보드 장치' })
+  'Win32_SoundDevice' = @([pscustomobject]@{ Name = 'Realtek(R) Audio' }, [pscustomobject]@{ Name = 'NVIDIA High Definition Audio' })
+  'Win32_NetworkAdapterConfiguration' = @([pscustomobject]@{ Index = 7; InterfaceIndex = 12; IPEnabled = $true; DefaultIPGateway = @('127.0.0.1') })
+  'Win32_NetworkAdapter' = @([pscustomobject]@{ Name = 'Realtek PCIe GbE Family Controller'; Speed = 1000000000; AdapterTypeID = 0 })
+}
+$global:pcsimCFree = $cFree
+function Get-CimInstance {
+  [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Namespace, [string]$Filter, [int]$OperationTimeoutSec)
+  if ($ClassName -eq 'Win32_LogicalDisk') {
+    $c = [pscustomobject]@{ DeviceID = 'C:'; DriveType = 3; Size = 500GB; FreeSpace = $global:pcsimCFree }
+    $d = [pscustomobject]@{ DeviceID = 'D:'; DriveType = 3; Size = 1000GB; FreeSpace = 700GB }
+    if ($Filter -match "DeviceID='C:'") { return $c }
+    return @($c, $d)
+  }
+  if ($ClassName -eq 'Win32_PerfFormattedData_PerfOS_Processor') { return }
+  if ($global:pcsimCim.ContainsKey($ClassName)) { return $global:pcsimCim[$ClassName] }
+  # 그 밖(WmiMonitorListedSupportedSourceModes·Win32_PnPEntity·Win32_DiskDrive 등)은 없는 것으로
+  $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('sim: no class ' + $ClassName), 'NoClass', 'ObjectNotFound', $ClassName))
+}
+# 레지스트리(그래픽카드 VRAM·보안 부팅·메모리 무결성·게임 모드·HAGS·마우스)
+$gpuKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+$global:pcsimReg = @{
+  ($gpuKey + '\0000') = [pscustomobject]@{ DriverDesc = $gpuName; 'HardwareInformation.qwMemorySize' = [BitConverter]::GetBytes([uint64]8GB) }
+  'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' = [pscustomobject]@{ HwSchMode = 2 }
+  'HKCU:\Control Panel\Mouse' = [pscustomobject]@{ MouseSpeed = $reg.mouseSpeed; MouseSensitivity = '10' }
+  'HKCU:\Software\Microsoft\GameBar' = [pscustomobject]@{ AllowAutoGameMode = 1 }
+}
+if ($null -ne $reg.secureBoot) { $global:pcsimReg['HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State'] = [pscustomobject]@{ UEFISecureBootEnabled = $reg.secureBoot } }
+$global:pcsimKeys = @{ 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired' = $reg.reboot }
+$global:pcsimGpuKey = $gpuKey
+function Get-ChildItem {
+  [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$Filter, [string]$LiteralPath, [switch]$Recurse)
+  if ($Path -like 'HKLM:*') { if ($Path -eq $global:pcsimGpuKey) { return [pscustomobject]@{ PSPath = $global:pcsimGpuKey + '\0000' } }; return }
+  Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters
+}
+function Get-ItemProperty {
+  [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$LiteralPath)
+  $p = $(if ($LiteralPath) { $LiteralPath } else { $Path })
+  if ($global:pcsimReg.ContainsKey($p)) { return $global:pcsimReg[$p] }
+  $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('sim: no key ' + $p), 'NoKey', 'ObjectNotFound', $p))
+}
+function Test-Path {
+  [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$LiteralPath, [string]$PathType)
+  $p = $(if ($LiteralPath) { $LiteralPath } else { $Path })
+  if ($p -like 'HKLM:*' -or $p -like 'HKCU:*') { return [bool]$global:pcsimKeys[$p] }
+  Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
+}
+function Get-Service {
+  [CmdletBinding()] param([Parameter(Position = 0)][string]$Name)
+  if ($Name -eq 'vgc') { return [pscustomobject]@{ Name = 'vgc'; Status = 'Running'; StartType = 'Manual' } }
+  if ($Name -eq 'wuauserv') { return [pscustomobject]@{ Name = 'wuauserv'; Status = 'Stopped'; StartType = 'Disabled' } }
+}
+$global:pcsimPlan = $plan
+function powercfg { $global:pcsimPlan }
+function Get-PnpDeviceProperty {
+  [CmdletBinding()] param([string]$InstanceId, [string]$KeyName)
+  if ($InstanceId -like '*VID_046D*' -and $KeyName -eq 'DEVPKEY_Device_BusReportedDeviceDesc') { return [pscustomobject]@{ Data = 'G102 LIGHTSYNC Gaming Mouse' } }
+  return [pscustomobject]@{ Data = $null }
+}
+function Get-NetRoute { [CmdletBinding()] param($DestinationPrefix, $PolicyStore) [pscustomobject]@{ NextHop = '127.0.0.1'; RouteMetric = 0; ifIndex = 12 } }
+function Get-NetIPInterface { [CmdletBinding()] param($InterfaceIndex, $AddressFamily) [pscustomobject]@{ InterfaceMetric = 25 } }
+function Get-NetAdapter { [CmdletBinding()] param($InterfaceIndex) [pscustomobject]@{ PhysicalMediaType = '802.3'; NdisPhysicalMedium = 14 } }
+function Set-Clipboard { [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$Value) [IO.File]::WriteAllText($env:CLIP_OUT, [string]$Value) }
+# 핑: 게이트웨이(127.0.0.1)·DNS 들. amd 시나리오는 게이트웨이 4번에 1번 손실·9ms
+$global:pcsimGw = @{ every = $gwLossEvery; rtt = $gwRtt; n = 0 }
+$global:pcsimPinger = [pscustomobject]@{}
+$global:pcsimPinger | Add-Member -MemberType ScriptMethod -Name Send -Value {
+  param($h, $t)
+  if ($h -eq '127.0.0.1') {
+    $g = $global:pcsimGw; $g.n++
+    if ($g.every -and ($g.n % $g.every) -eq 0) { return [pscustomobject]@{ Status = 'TimedOut'; RoundtripTime = 0 } }
+    return [pscustomobject]@{ Status = 'Success'; RoundtripTime = $g.rtt + ($g.n % 2) }
+  }
+  if ($h -eq '1.1.1.1') { return [pscustomobject]@{ Status = 'TimedOut'; RoundtripTime = 0 } }
+  return [pscustomobject]@{ Status = 'Success'; RoundtripTime = 6 + ($h.Length % 5) }
+}
+# DNS: 모두 127.0.0.1, 로블록스만 이름 풀기 실패(막힌 서버 흉내). TCP 는 여기서 연 포트로
+$global:pcsimDns = { param($n) $r = @(); if ($n -notmatch 'roblox') { $r = @([System.Net.IPAddress]::Loopback) }; $o = [pscustomobject]@{ Result = $r }; $o | Add-Member -MemberType ScriptMethod -Name Wait -Value { param($ms) $true } -PassThru }
+$lis = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $lis.Start(); $global:pcsimPort = $lis.LocalEndpoint.Port
+
+# CPU 많이 쓰는 프로그램(2초 사이 CPU 시간 차이): basic 은 채굴 프로그램 흉내(전체의 40%).
+# 자기 자신($PID)·Idle·PID 재사용(그 사이 이름이 바뀐 프로세스)은 빠져야 해요
+$global:pcsimProcN = 0
+$global:pcsimProcs = $(if ($S -eq 'basic') { @(@('xmrig', 0.40), @('chrome', 0.01)) } else { @(@('chrome', 0.01), @('Discord', 0.005)) })
+function Get-Process {
+  [CmdletBinding()] param([Parameter(Position = 0)][string[]]$Name, [int[]]$Id)
+  if ($PSBoundParameters.Count) { return Microsoft.PowerShell.Management\Get-Process @PSBoundParameters }
+  $k = [math]::Min($global:pcsimProcN, 1); $global:pcsimProcN++
+  $cs = 2 * [Environment]::ProcessorCount; $i = 0
+  foreach ($p in $global:pcsimProcs) { $i++; [pscustomobject]@{ Id = 1000 + $i; ProcessName = $p[0]; CPU = 50 + $k * $p[1] * $cs } }
+  [pscustomobject]@{ Id = $PID; ProcessName = 'pwsh'; CPU = 10 + $k * 0.9 * $cs }
+  [pscustomobject]@{ Id = 0; ProcessName = 'Idle'; CPU = $k * $cs }
+  [pscustomobject]@{ Id = 2000; ProcessName = $(if ($k) { 'notepad' } else { 'svchost' }); CPU = 5 + $k * 0.8 * $cs }
+}
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$ErrorActionPreference = 'Continue'
+$con = Join-Path $work 'console.txt'
+$Error.Clear()
+& $copy -NoGui -Share $share *> $con
+$exitCode = $LASTEXITCODE
+$sw.Stop()
+# 스크립트가 조용히 넘긴 오류(SilentlyContinue 도 $Error 에는 남음): 모의 환경 탓(리눅스·가짜 명령)은 빼고 남김
+$errs = @($Error | ForEach-Object {
+  $ln = $null; try { $ln = $_.InvocationInfo.ScriptLineNumber } catch {}
+  $sc = $null; try { $sc = [IO.Path]::GetFileName($_.InvocationInfo.ScriptName) } catch {}
+  [pscustomobject]@{ line = $ln; file = $sc; msg = ([string]$_.Exception.Message).Split("`n")[0].Trim() }
+} | Where-Object { $_.file -eq 'pc-check.ps1' -and $_.msg -notmatch '^sim: |user32|kernel32|DllNotFound|Unable to load (shared library|DLL)|GetConsoleWindow|nvidia-smi\.exe. is not recognized|PnpDevice|Confirm-SecureBootUEFI|was not loaded because no valid module file|TypeData "System.Array"' })
+try { $lis.Stop() } catch {}
+$resPath = Join-Path $work 'pc-check-result.txt'
+$o = $null; $txt = $null
+if (Test-Path $resPath) { $txt = ([IO.File]::ReadAllText($resPath)).Trim(); $o = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($txt.Substring(8))) | ConvertFrom-Json }
+$shareTxt = $null; $sf = Join-Path $share 'seat-7.txt'; if (Test-Path $sf) { $shareTxt = ([IO.File]::ReadAllText($sf)).Trim() }
+$clip = ''; if (Test-Path $env:CLIP_OUT) { $clip = ([IO.File]::ReadAllText($env:CLIP_OUT)).Trim() }
+$outObj = [pscustomobject]@{ scenario = 'pc-' + $Scenario; exit = $exitCode; secs = [math]::Round($sw.Elapsed.TotalSeconds, 1); work = $work; resultFile = [bool]$o; code = $txt; shareSame = ($txt -and $shareTxt -eq $txt); clipSame = ($txt -and $clip -eq $txt); errors = $errs; console = ([IO.File]::ReadAllText($con)); json = $o }
+$js = $outObj | ConvertTo-Json -Depth 10
+if ($Out) { [IO.File]::WriteAllText($Out, $js) } else { $js }

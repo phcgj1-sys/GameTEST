@@ -5,7 +5,8 @@ a = sys.argv[1:]
 q = next((x.split('=', 1)[1] for x in a if x.startswith('--query-gpu=')), '')
 vals = {'name': 'NVIDIA GeForce RTX 4060', 'driver_version': '581.57', 'memory.total': '8188', 'power.limit': '115.00',
         'pcie.link.gen.max': '4', 'pcie.link.width.max': '8', 'pcie.link.gen.current': '4', 'pcie.link.width.current': '8',
-        'clocks_event_reasons.active': '0x0000000000000004'}
+        'clocks_event_reasons.active': '0x0000000000000004', 'temperature.gpu': '45', 'utilization.gpu': '3', 'clocks.sm': '210',
+        'clocks.max.sm': '3105', 'power.draw': '18.52', 'fan.speed': '30'}
 def row(t):
     d = {'temperature.gpu': str(62 + min(t, 20)), 'utilization.gpu': '97', 'clocks.sm': '2700', 'power.draw': '%.2f' % (105 + t % 5),
          'fan.speed': '45', 'memory.used': str(5000 + t * 10), 'clocks.mem': '8501', 'pstate': 'P0', 'clocks_event_reasons.active': '0x0000000000000004'}

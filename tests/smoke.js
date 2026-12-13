@@ -462,12 +462,70 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     if (r.error) console.log('skip PowerShell 파서 검사 (pwsh 없음)');
     else ok(r.status === 0, 'PowerShell 파서: 문법 오류 없음' + (r.status ? ' — ' + (r.stdout || '').trim().slice(0, 300) : ''));
 
-    // 실전 게임 테스트 모의 실행(가짜 PresentMon·nvidia-smi 로 game-test.ps1 전체 실행, 시나리오 10개 동시): PCB_SKIP_SIM=1 이면 건너뜀
+    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 17개 동시)
+    // → 그 결과 코드를 웹 앱에 그대로 넣어 보기(프로그램 → 웹 앱 끝까지). PCB_SKIP_SIM=1 이면 건너뜀
     if (!r.error && !process.env.PCB_SKIP_SIM) {
-      const rs = cp.spawnSync(pw, ['-NoProfile', '-File', require('path').join(__dirname, 'sim', 'check-sim.ps1')], { encoding: 'utf8', timeout: 240000 });
+      const fs = require('fs'), codesF = path.join(require('os').tmpdir(), 'pcb_simcodes_' + process.pid + '.json');
+      const rs = cp.spawnSync(pw, ['-NoProfile', '-File', path.join(__dirname, 'sim', 'check-sim.ps1'), '-CodesOut', codesF], { encoding: 'utf8', timeout: 300000, env: Object.assign({}, process.env, { POWERSHELL_TELEMETRY_OPTOUT: '1' }) });
       const outS = ((rs.stdout || '') + (rs.stderr || '')).trim();
+      let codes = {}; try { codes = JSON.parse(fs.readFileSync(codesF, 'utf8')); } catch (e) {} try { fs.unlinkSync(codesF); } catch (e) {}
       if (/^skip/m.test(outS)) console.log(outS.split('\n')[0]);
-      else ok(rs.status === 0, '게임 테스트 모의 실행: ' + (rs.status === 0 ? outS.split('\n').pop() : outS.split('\n').filter(l => /FAIL|실패|\[/.test(l)).join(' / ').slice(0, 600)));
+      else {
+        let hd = ''; const bad = [];
+        outS.split('\n').forEach(l => { if (/^\[/.test(l)) hd = l.trim(); else if (/FAIL/.test(l)) bad.push(hd + ' ' + l.trim()); });
+        ok(rs.status === 0, '프로그램 모의 실행(게임 테스트·PC 점검): ' + (rs.status === 0 ? outS.split('\n').pop() : (bad.join(' / ') || outS.slice(-400)).slice(0, 900)));
+        ok(Object.keys(codes).length === 17, '모의 실행 결과 코드 17개 (' + Object.keys(codes).join(',') + ')');
+        // 게임 테스트 결과 코드 → 실전 테스트 화면(판정 문구·FPS 못 잰 까닭)
+        const GT = {
+          basic: { has: [/끊김 분당/, /평균 fps/], not: [/고칠 것/] },
+          copyvsync: { has: [/창 모드\(복사 방식\)로 실행됨/, /수직 동기화\(V-Sync\) 켜짐/, /화면에 못 나간 프레임 2\d%/, /입력 지연\(마우스·키보드→화면\) 중간 \d+ms/] },
+          pause: { has: [/5초 넘는 7\.0초는 FPS 계산에서 뺌/, /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 7\.0초\)/] },
+          hitch: { has: [/게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)/] },
+          away: { has: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /실측 FPS 데이터에 넣지 않았어요/] },
+          noadmin: { has: [/FPS는 측정되지 않았어요: 관리자 권한이 아님/] },
+          nopm: { has: [/FPS는 측정되지 않았어요: FPS 측정 도구\(PresentMon\)를 내려받지 못함/] },
+          pmfail: { has: [/FPS는 측정되지 않았어요: PresentMon 을 실행하지 못함/] },
+          pmexit: { has: [/FPS는 측정되지 않았어요: PresentMon 이 바로 꺼짐\(종료 코드 1\)/] },
+          nonv: { has: [/그래픽 사용률/, /평균 fps/], not: [/nvidia-smi\)/] }
+        };
+        for (const k of Object.keys(codes).filter(x => !/^pc-/.test(x))) {
+          const exp = GT[k.replace(/-ps$/, '')] || { has: [] };
+          const pg = await (await browser.newContext()).newPage(); pg.on('pageerror', e => errs.push(k + ': ' + e.message));
+          await pg.goto(URL + '#game'); await pg.waitForTimeout(150);
+          await pg.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, codes[k]); await pg.waitForTimeout(250);
+          const d = await pg.innerText('#gtDetail'), li = await pg.innerText('#gtList');
+          const miss = exp.has.filter(re => !re.test(d)).map(re => re.source).concat((exp.not || []).filter(re => re.test(d)).map(re => '!' + re.source));
+          if (/undefined|NaN|null회|\[object/.test(d + li)) miss.push('undefined/NaN');
+          if (!/7번/.test(li)) miss.push('좌석 7번');
+          ok(!miss.length, '모의 결과 → 웹 앱 실전 테스트: ' + k + (miss.length ? ' — 안 맞음: ' + miss.join(' , ') : ''));
+          await pg.context().close();
+        }
+        // PC 점검 결과 코드 → 내 사양 적용·홈 요약. 노하드의 재부팅·디스크는 참고(note), pc-basic 은 게임 테스트 basic 을 먼저 넣어 같은 그래픽카드 실측 FPS 가 표에 나오는지도
+        const PC = {
+          'pc-basic': { has: [/모니터가 60Hz로 동작/, /전원 관리 옵션: 균형 조정/, /XMP/, /재부팅 대기 중인 업데이트가 있음/, /C: 드라이브 여유 공간 40GB \(8%\)/, /백그라운드 프로그램이 CPU를 많이 씀: xmrig/, /PL1/, /포인터 정확도 향상/] },
+          'pc-good': { has: [/권장 충족 10개/], not: [/60Hz로 동작|전원 관리 옵션|XMP|재부팅|여유 공간|백그라운드 프로그램|PL1|포인터 정확도|게이트웨이|드라이버가 오래됨/] },
+          'pc-diskless': { has: [/노하드\(디스크리스\) 환경: iSCSI/], note: [/재부팅 대기 중인 업데이트가 있음/, /C: 드라이브 여유 공간 6GB \(1%\)/] },
+          'pc-amd': { has: [/게이트웨이 핑 이상 \(중간값 [\d.]+ms, 손실 25%\)/], not: [/그래픽 드라이버가 오래됨/] }
+        };
+        for (const k of Object.keys(PC)) {
+          if (!codes[k]) { ok(false, '모의 결과 코드 없음: ' + k); continue; }
+          const pc = await (await browser.newContext()).newPage(); pc.on('pageerror', e => errs.push(k + ': ' + e.message));
+          await pc.goto(URL + '#game'); await pc.waitForTimeout(150);
+          if (k === 'pc-basic' && codes.basic) { await pc.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, codes.basic); await pc.waitForTimeout(250); }
+          await pc.click('[data-tab="spec"]'); await pc.fill('#nativeIn', codes[k]); await pc.click('#nativeApply'); await pc.waitForTimeout(200);
+          const msg = await pc.textContent('#nativeMsg');
+          await pc.click('[data-tab="home"]'); await pc.waitForTimeout(200);
+          const sm = await pc.innerText('#summary');
+          const boxes = await pc.$$eval('#summary .badbox, #summary .warnbox, #summary .note', ds => ds.map(x => [x.className, x.textContent]));
+          const miss = PC[k].has.filter(re => !re.test(sm)).map(re => re.source).concat((PC[k].not || []).filter(re => re.test(sm)).map(re => '!' + re.source));
+          (PC[k].note || []).forEach(re => { const b = boxes.find(x => re.test(x[1])); if (!b || b[0] !== 'note') miss.push('참고 아님: ' + re.source + ' (' + (b ? b[0] : '없음') + ')'); });
+          if (!/적용/.test(msg)) miss.push('적용 안 됨: ' + msg);
+          if (/undefined|NaN|null회|\[object/.test(sm)) miss.push('undefined/NaN');
+          if (k === 'pc-basic' && codes.basic) { const row = sm.split('\n').find(l => /배틀그라운드/.test(l) && /\t/.test(l)) || ''; if (!/실측 1[34]\d/.test(row) || !/CPU 다름/.test(row)) miss.push('배틀그라운드 실측(게임 테스트 basic): ' + row); }
+          ok(!miss.length, '모의 결과 → 웹 앱 내 사양·홈 요약: ' + k + (miss.length ? ' — 안 맞음: ' + miss.join(' , ') : ''));
+          await pc.context().close();
+        }
+      }
     }
   }
 
