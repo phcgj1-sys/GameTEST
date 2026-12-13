@@ -1,3 +1,10 @@
 # 윈도우 스크립트는 UTF-8 BOM + CRLF 그대로 두기(바꾸면 PowerShell 5.1 에서 한글이 깨짐)
 *.ps1 -text
 *.bat -text
+# 모의 실행용 가짜 프로그램(리눅스·맥에서 실행)은 LF 로 둬야 shebang 이 동작
+*.py text eol=lf
+*.sh text eol=lf
+# 매장에 배포하는 압축 파일(git archive)에는 개발용 검사·기록을 넣지 않음
+tests/ export-ignore
+RALPH-NOTES.md export-ignore
+.gitattributes export-ignore

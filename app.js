@@ -1734,8 +1734,9 @@ var GT_KEY = 'pcbang_games_v1';
 var FPSDB_KEY = 'pcbang_fpsdb_v1';
 var fpsdb = (function () { var x = store.get(FPSDB_KEY, []); return Array.isArray(x) ? x : []; })();
 function resKeyOf(h) { return h >= 2000 ? '2160' : h >= 1400 ? '1440' : h ? '1080' : ''; }
+function fpsAway(g) { return g.awayS > 0 && g.durationS > 0 && g.awayS > g.durationS * 0.15; }
 function fpsRec(g) {
-  if (!g || !g.fps || !(g.fps.avg > 0)) return null;
+  if (!g || !g.fps || !(g.fps.avg > 0) || fpsAway(g)) return null;
   // 윈도우는 RTX 3060 8GB/12GB 를 같은 이름으로 보여 주므로 nvidia-smi 가 잰 VRAM 총량으로 정확한 모델을 고름
   var vg = g.gpu && g.gpu.vramTotal ? Math.round(g.gpu.vramTotal / 1024) : 0;
   var gm = (vg ? matchGpu((g.gpuName || '') + ' ' + vg + 'GB') : null) || matchGpu(g.gpuName || ''), cm = matchCpu(g.cpuName || '');
@@ -1815,9 +1816,9 @@ function sanitizeGame(o) {
   var p = o.ping || {}, t = o.tl || {};
   return {
     kind: 'game', seat: o.seat == null ? '' : String(o.seat).slice(0, 20), computer: str(o.computer).slice(0, 40), time: str(o.time).slice(0, 20), durationS: num(o.durationS),
-    app: str(o.app), admin: o.admin === true, pmUsed: o.pmUsed === true, pmNote: str(o.pmNote),
+    app: str(o.app), admin: o.admin === true, pmUsed: o.pmUsed === true, pmNote: str(o.pmNote), awayS: num(o.awayS),
     cpuName: str(o.cpuName), gpuName: str(o.gpuName), ramGB: num(o.ramGB), hz: num(o.hz), resW: num(o.resW), resH: num(o.resH),
-    fps: o.fps && typeof o.fps === 'object' ? pick(o.fps, ['frames', 'avg', 'low1', 'low01', 'p50ms', 'p99ms', 'maxms', 'stutters', 'stutterPerMin', 'stutterTimePct', 'below60Pct', 'smoothPct', 'roughPct']) : null,
+    fps: o.fps && typeof o.fps === 'object' ? pick(o.fps, ['frames', 'avg', 'low1', 'low01', 'p50ms', 'p99ms', 'maxms', 'stutters', 'stutterPerMin', 'stutterTimePct', 'below60Pct', 'smoothPct', 'roughPct', 'freezeN', 'freezeMaxMs', 'pauseS']) : null,
     gpuBusyPct: num(o.gpuBusyPct), cpuBusyPct: num(o.cpuBusyPct), bottleneck: str(o.bottleneck),
     // PresentMon 표시 정보: 표시 방식·수직 동기화·찢김 허용·화면에 못 나간 프레임·애니메이션 오차
     present: o.present && typeof o.present === 'object' ? (function (x) { var r = pick(x, ['modePct', 'droppedPct', 'displayedFps', 'animErrMs']); r.mode = /^[A-Za-z :]{3,60}$/.test(x.mode || '') ? x.mode : ''; r.vsync = typeof x.vsync === 'boolean' ? x.vsync : null; r.tearing = typeof x.tearing === 'boolean' ? x.tearing : null; return r; })(o.present) : null,
@@ -1882,6 +1883,10 @@ function gtProblems(g) {
   if (g.present && g.present.droppedPct >= 10 && g.fps && g.hz && g.fps.avg < g.hz) out.push({ id: 'gt-drop', lv: 'warn', t: '화면에 못 나간 프레임 ' + fmt(g.present.droppedPct) + '%', short: '표시 안 된 프레임', fix: 'FPS가 주사율보다 낮은데도 프레임이 버려지고 있어요. 전체 화면 모드, 수직 동기화 끄기, 오버레이 프로그램(녹화·메신저) 종료를 확인하세요.' });
   if (g.latency && g.latency.med >= 50) out.push({ id: 'gt-lat', lv: 'warn', t: '입력 지연(마우스·키보드→화면) 중간 ' + fmt(g.latency.med) + 'ms', short: '입력 지연 큼', fix: '게임 옵션의 저지연 모드(엔비디아 리플렉스·AMD 안티랙), 전체 화면, 수직 동기화 끄기를 확인하세요. FPS가 낮아도 지연이 커져요.' });
   if (g.fps && g.fps.stutterTimePct >= 2 && !(g.fps.stutterPerMin >= 6)) out.push({ id: 'gt-stuttime', lv: 'warn', t: '끊긴 프레임이 전체 시간의 ' + fmt(g.fps.stutterTimePct, 1) + '%', short: '큰 멈춤', fix: '횟수는 적어도 한 번에 오래 멈췄어요. 저장 장치(노하드면 서버 디스크·네트워크), 백그라운드 프로그램, 게임 첫 실행 시 셰이더 컴파일 여부를 확인하세요.' });
+  // 1초 넘게 멈춘 화면(5초 넘는 공백은 FPS 계산에서 빠짐): 게임을 내려 둔 시간이 아니면 저장 장치·램·드라이버 문제
+  var away = g.awayS >= 3;
+  if (g.fps && g.fps.freezeN >= 1) out.push({ id: 'gt-freeze', lv: away ? 'warn' : 'bad', t: '게임 화면이 1초 넘게 멈춤 ' + g.fps.freezeN + '번 (가장 길게 ' + fmt(g.fps.freezeMaxMs / 1000, 1) + '초)', short: '화면 멈춤', fix: away ? '측정 중 게임 창을 내려 둔(Alt+Tab) 시간이 있어요. 그때 멈춘 거라면 문제 아니에요. 게임만 하면서 다시 재 보세요.' : '저장 장치(노하드면 서버 디스크·네트워크), 램 부족, 그래픽 드라이버 오류를 확인하세요. 이벤트 뷰어(Windows 로그 → 시스템)에 \'디스플레이 드라이버 응답 중지\'(nvlddmkm·amdkmdag) 기록이 있으면 드라이버를 다시 설치하세요.' });
+  if (away) out.push({ id: 'gt-away', lv: 'warn', t: '측정 중 ' + g.awayS + '초 동안 게임 창이 맨 앞에 없었음', short: '측정 중 다른 창', fix: 'Alt+Tab 등으로 다른 창을 보면 그동안 FPS·사용률이 낮게 기록돼요. 측정 중에는 게임만 하고 다시 재세요.' + (fpsAway(g) ? ' 이 기록은 실측 FPS 데이터에 넣지 않았어요.' : '') });
   if (g.fps && g.fps.roughPct >= 10) out.push({ id: 'gt-rough', lv: 'warn', t: '프레임 시간이 고르지 않음 (8ms 넘게 튄 프레임 ' + fmt(g.fps.roughPct, 1) + '%)', short: '프레임 불균일', fix: '평균 FPS가 높아도 화면이 덜컥거려 보여요. 게임 FPS 제한을 모니터 주사율 근처로 걸거나, 백그라운드 프로그램·전원 옵션(고성능)을 확인하세요.' });
   if (g.fps && g.fps.stutterPerMin >= 6) out.push({ id: 'gt-stut', lv: 'warn', t: '게임 중 끊김 분당 ' + g.fps.stutterPerMin + '회', short: '게임 끊김', fix: '저장 장치 상태(노하드면 서버 디스크·네트워크 부하), 램 사용량, 백그라운드 프로그램을 확인하세요.' });
   if (g.cpu.clockStart && g.cpu.clockEnd && g.cpu.clockEnd < g.cpu.clockStart * 0.85 && !(g.cpu.coreAvg < 50)) out.push({ id: 'gt-cpuclk', lv: 'bad', t: '게임 중 CPU 클럭 저하 (' + fmt(g.cpu.clockStart) + '→' + fmt(g.cpu.clockEnd) + 'MHz)', short: 'CPU 클럭 저하', fix: 'K 없는 인텔 CPU는 BIOS 장기 전력 제한(PL1)이 65W로 묶여 있는 경우가 많아요. HWiNFO로 PL1을 확인하고 쿨러에 맞게 95~150W로 올리세요. CPU 온도가 95°C 근처면 쿨러·서멀을 점검하세요.' });
@@ -1945,7 +1950,7 @@ function renderGameDetail() {
   var pr = gtProblems(g);
   var h = '<div class="card stack"><div class="row between"><div class="h2">' + esc(name) + ' <span class="small muted">' + esc(g.app) + '</span></div><span class="small muted">' + esc(g.time) + ' · ' + (g.durationS || '-') + '초 · ' + esc(g.seat ? g.seat + '번 좌석' : g.computer) + '</span></div>';
   if (g.fps) h += '<div class="row sumrow">' + stat(fmt(g.fps.avg), '평균 fps') + stat(fmt(g.fps.low1), '1% 최저 fps') + stat(fmt(g.fps.low01), '0.1% 최저 fps') + stat(fmt(g.fps.p99ms, 1) + 'ms', '상위 1% 프레임 시간') + stat(fmt(g.fps.stutters), '끊김(긴 프레임)') + (g.hz ? stat(g.hz + 'Hz', '모니터') : '') + '</div>';
-  else h += '<div class="warnbox">FPS는 측정되지 않았어요' + (g.pmNote ? ': ' + esc(g.pmNote) : '') + (g.admin ? '' : ' (관리자 권한으로 실행해야 FPS를 잴 수 있어요)') + '</div>';
+  else h += '<div class="warnbox">FPS는 측정되지 않았어요' + (g.pmNote ? ': ' + esc(g.pmNote) : '') + (g.admin || /관리자/.test(g.pmNote) ? '' : ' (관리자 권한으로 실행해야 FPS를 잴 수 있어요)') + '</div>';
   // 같은 좌석(또는 PC)·같은 게임의 바로 이전 테스트와 비교 (설정 변경 전후 효과 확인용)
   var prev = gtPrev(g);
   if (prev && g.fps && prev.fps) {
@@ -1967,6 +1972,8 @@ function renderGameDetail() {
   var fq = [];
   if (g.fps && g.fps.smoothPct != null) fq.push(stat(fmt(g.fps.smoothPct) + '%', '부드러운 프레임 (앞 프레임과 2ms 미만 차이)') + stat(fmt(g.fps.roughPct, 1) + '%', '덜컥거린 프레임 (8ms 이상 차이)'));
   if (g.fps && g.fps.stutterTimePct != null) fq.push(stat(fmt(g.fps.stutterTimePct, 1) + '%', '끊긴 시간') + stat(fmt(g.fps.below60Pct, 1) + '%', '60fps 아래 시간'));
+  if (g.fps && g.fps.freezeN) fq.push(stat(fmt(g.fps.freezeN) + '번', '화면 멈춤 1초 이상 (가장 길게 ' + fmt(g.fps.freezeMaxMs / 1000, 1) + '초' + (g.fps.pauseS ? ', 5초 넘는 ' + fmt(g.fps.pauseS, 1) + '초는 FPS 계산에서 뺌' : '') + ')'));
+  if (g.awayS) fq.push(stat(fmt(g.awayS) + '초', '게임 창이 맨 앞에 없던 시간'));
   if (g.present && g.present.mode) fq.push(stat(esc(presentModeKo(g.present.mode)), '표시 방식'));
   if (g.present && g.present.vsync != null) fq.push(stat(g.present.vsync ? '켜짐' : '꺼짐', '수직 동기화'));
   if (g.present && g.present.droppedPct != null) fq.push(stat(fmt(g.present.droppedPct, 1) + '%', '화면에 못 나간 프레임' + (g.present.displayedFps != null ? ' (표시 ' + fmt(g.present.displayedFps) + 'fps)' : '')));

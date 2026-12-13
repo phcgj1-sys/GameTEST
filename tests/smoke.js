@@ -414,6 +414,25 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     await pP.context().close();
   }
 
+  // 화면 멈춤(1초 넘는 프레임)·게임 창이 뒤에 있던 시간: 판정·표시, 15% 넘게 뒤에 있었으면 실측 FPS 데이터에서 뺌
+  {
+    const pF = await (await browser.newContext()).newPage(); pF.on('pageerror', e => errs.push(e.message));
+    await pF.goto(URL + '#game'); await pF.waitForTimeout(200);
+    const mk = (seat, awayS) => 'PCBANGG1:' + b64({ v: 1, kind: 'game', seat, time: '2026-12-13 11:0' + seat, app: 'TslGame.exe', gpuName: 'NVIDIA GeForce RTX 4060', cpuName: 'Intel(R) Core(TM) i5-12400F', resH: 1080, hz: 144, durationS: 60, awayS, fps: { avg: 140, low1: 90, freezeN: 2, freezeMaxMs: 3200, pauseS: 0 }, cpu: {}, gpu: {}, tl: {} });
+    const imp = async c => { await pF.evaluate(x => { document.querySelector('#gtPaste').value = x; document.querySelector('#gtImport').click(); }, c); await pF.waitForTimeout(250); };
+    await imp(mk(3, 0));
+    let d = await pF.innerText('#gtDetail');
+    const st = await pF.evaluate(() => { const li = [...document.querySelectorAll('#gtDetail .fixlist li')].find(x => /1초 넘게 멈춤/.test(x.textContent)); return li ? li.querySelector('.pill').textContent : ''; });
+    ok(d.indexOf('게임 화면이 1초 넘게 멈춤 2번 (가장 길게 3.2초)') >= 0 && d.indexOf('화면 멈춤 1초 이상') >= 0 && st === '고칠 것' && d.indexOf('맨 앞에 없었음') < 0, '화면 멈춤: 고칠 것으로 표시 (' + st + ')');
+    await imp(mk(4, 12));
+    d = await pF.innerText('#gtDetail');
+    const st2 = await pF.evaluate(() => { const li = [...document.querySelectorAll('#gtDetail .fixlist li')].find(x => /1초 넘게 멈춤/.test(x.textContent)); return li ? li.querySelector('.pill').textContent : ''; });
+    const db = await pF.evaluate(() => JSON.parse(localStorage.getItem('pcbang_fpsdb_v1') || '[]').map(r => r.id));
+    ok(d.indexOf('측정 중 12초 동안 게임 창이 맨 앞에 없었음') >= 0 && d.indexOf('실측 FPS 데이터에 넣지 않았어요') >= 0 && st2 === '확인', '게임 창이 뒤에 있던 시간: 판정·멈춤은 확인으로 낮춤 (' + st2 + ')');
+    ok(db.some(id => /11:03/.test(id)) && !db.some(id => /11:04/.test(id)), '측정 시간 15% 넘게 다른 창이면 실측 FPS 데이터에 안 넣음 (' + db.join(' , ') + ')');
+    await pF.context().close();
+  }
+
   // 게임 인식: 실제 실행 파일 이름 → 게임 (리니지W·2M 은 리니지 클래식과 다른 게임)
   {
     const gi = await page.evaluate(() => ['League of Legends.exe', 'VALORANT-Win64-Shipping.exe', 'TslGame.exe', 'Overwatch.exe', 'SuddenAttack.exe', 'fczf.exe', 'RobloxPlayerBeta.exe', 'MapleStory.exe', 'LOSTARK.exe', 'Lineage.exe', 'LineageW.exe', 'Lineage2M.exe'].map(x => window.__pcbang.gameIdOf(x)));
@@ -442,6 +461,14 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     const r = cp.spawnSync(pw, ['-NoProfile', '-File', require('path').join(__dirname, 'ps-parse.ps1')], { encoding: 'utf8' });
     if (r.error) console.log('skip PowerShell 파서 검사 (pwsh 없음)');
     else ok(r.status === 0, 'PowerShell 파서: 문법 오류 없음' + (r.status ? ' — ' + (r.stdout || '').trim().slice(0, 300) : ''));
+
+    // 실전 게임 테스트 모의 실행(가짜 PresentMon·nvidia-smi 로 game-test.ps1 전체 실행, 시나리오 10개 동시): PCB_SKIP_SIM=1 이면 건너뜀
+    if (!r.error && !process.env.PCB_SKIP_SIM) {
+      const rs = cp.spawnSync(pw, ['-NoProfile', '-File', require('path').join(__dirname, 'sim', 'check-sim.ps1')], { encoding: 'utf8', timeout: 240000 });
+      const outS = ((rs.stdout || '') + (rs.stderr || '')).trim();
+      if (/^skip/m.test(outS)) console.log(outS.split('\n')[0]);
+      else ok(rs.status === 0, '게임 테스트 모의 실행: ' + (rs.status === 0 ? outS.split('\n').pop() : outS.split('\n').filter(l => /FAIL|실패|\[/.test(l)).join(' / ').slice(0, 600)));
+    }
   }
 
 
