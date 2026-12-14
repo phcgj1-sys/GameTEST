@@ -52,11 +52,11 @@ if ($gui) { $uiFont = New-Object System.Drawing.Font('Malgun Gothic', 10); $uiBi
 $script:pf = $null; $script:pfAllowClose = $false; $script:pPhase = $null; $script:pBar = $null; $script:pLog = $null
 function UiLabel($form, $text, $x, $y, $w, $h) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.SetBounds($x, $y, $w, $h); $form.Controls.Add($l); return $l }
 function UiButton($form, $text, $x, $y, $w) { $b = New-Object System.Windows.Forms.Button; $b.Text = $text; $b.SetBounds($x, $y, $w, 34); $form.Controls.Add($b); return $b }
-# 진행 창: 단계 제목([3/9] ...)은 위에 크게, 나머지 줄은 기록 칸에 쌓음
+# 진행 창: 단계 제목([3/10] ...)은 위에 크게, 나머지 줄은 기록 칸에 쌓음
 function UiLog($line) {
   try {
     if ($script:pf.IsDisposed) { $script:pf = $null; return }
-    if ($line -match '^\[(\d)/9\]\s*(.+)$') { $script:pPhase.Text = ('{0}/9  {1}' -f $matches[1], ($matches[2] -replace '\s*\(.*$', '')); $script:pBar.Value = [int]([int]$matches[1] * 100 / 9) }
+    if ($line -match '^\[(\d+)/10\]\s*(.+)$') { $script:pPhase.Text = ('{0}/10  {1}' -f $matches[1], ($matches[2] -replace '\s*\(.*$', '')); $script:pBar.Value = [int]([int]$matches[1] * 100 / 10) }
     if ($line -notmatch '^=+$') { $script:pLog.AppendText($line.TrimEnd() + "`r`n") }
     [System.Windows.Forms.Application]::DoEvents()
   } catch {}
@@ -247,7 +247,7 @@ Say ''
 $result = [ordered]@{ v = 2; time = (Get-Date).ToString('yyyy-MM-dd HH:mm'); seat = $seatVal; computer = $computer }
 
 # ---------- CPU ----------
-Say '[1/9] CPU 확인' Yellow
+Say '[1/10] CPU 확인' Yellow
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 if ($cpu) {
   $result.cpu = ($cpu.Name -replace '\s+', ' ').Trim()
@@ -315,7 +315,7 @@ try {
 try { $bb = Get-CimInstance Win32_BaseBoard -OperationTimeoutSec 5 | Select-Object -First 1; if ($bb) { $result.board = (('{0} {1}' -f $bb.Manufacturer, $bb.Product) -replace '\s+', ' ').Trim(); Say ('      메인보드: {0}' -f $result.board) } } catch {}
 
 # ---------- 그래픽 ----------
-Say '[2/9] 그래픽카드 확인' Yellow
+Say '[2/10] 그래픽카드 확인' Yellow
 $gpus = @()
 $regBase = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
 $regVram = @{}; $regVramKey = @{}
@@ -391,7 +391,7 @@ try {
 } catch {}
 
 # ---------- 모니터 ----------
-Say '[3/9] 모니터 확인' Yellow
+Say '[3/10] 모니터 확인' Yellow
 $makerMap = @{ 'SAM' = 'Samsung'; 'SEC' = 'Samsung'; 'GSM' = 'LG'; 'LGD' = 'LG Display'; 'DEL' = 'Dell'; 'AUS' = 'ASUS'; 'ACI' = 'ASUS'; 'BNQ' = 'BenQ'; 'AOC' = 'AOC'; 'ACR' = 'Acer'; 'MSI' = 'MSI'; 'HWP' = 'HP'; 'HPN' = 'HP'; 'LEN' = 'Lenovo'; 'PHL' = 'Philips'; 'VSC' = 'ViewSonic'; 'GBT' = 'GIGABYTE'; 'XMI' = 'Xiaomi'; 'IVM' = 'iiyama'; 'EIZ' = 'EIZO'; 'ENC' = 'EIZO'; 'SNY' = 'Sony'; 'AUO' = 'AUO'; 'BOE' = 'BOE'; 'CMN' = 'Innolux'; 'SHP' = 'Sharp'; 'HKC' = 'HKC'; 'KOS' = 'KOS' }
 function U16($a) {
   if (-not $a) { return '' }
@@ -540,7 +540,7 @@ if (-not $displays.Count) {
 }
 
 # ---------- 메모리·운영체제·디스크 ----------
-Say '[4/9] 메모리·운영체제·저장 장치 확인' Yellow
+Say '[4/10] 메모리·운영체제·저장 장치 확인' Yellow
 $sticks = @(Get-CimInstance Win32_PhysicalMemory)
 $total = ($sticks | Measure-Object -Property Capacity -Sum).Sum
 if (-not $total) { $total = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory }
@@ -660,7 +660,7 @@ try {
 } catch {}
 
 # ---------- 설정·보안 ----------
-Say '[5/9] 윈도우 설정·보안 확인' Yellow
+Say '[5/10] 윈도우 설정·보안 확인' Yellow
 # 전원 관리 옵션 (GUID로 판별: 언어와 무관)
 $scheme = (powercfg /getactivescheme) | Out-String
 $plans = @{ '381b4222-f694-41f0-9685-ff5bb260df2e' = '균형 조정'; '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' = '고성능'; 'a1841308-3540-4fe4-a8b5-15b6ce5e2b1c' = '절전'; 'e9a42b02-d5df-448d-aa00-03f14749eb61' = '최고의 성능' }
@@ -742,7 +742,7 @@ $maTxt = '꺼짐'; if ($result.mouseAccel) { $maTxt = '향상된 포인터 정�
 Say ("      게임 모드: {0} / HAGS: {1} / 마우스 가속: {2} / 재부팅 대기: {3}" -f $result.gameMode, $result.hags, $maTxt, $(if ($result.rebootPending) { '있음' } else { '없음' }))
 
 # ---------- 입력 장치·오디오 ----------
-Say '[6/9] 마우스·키보드·오디오 확인' Yellow
+Say '[6/10] 마우스·키보드·오디오 확인' Yellow
 $vidMap = @{ '046D' = 'Logitech'; '1532' = 'Razer'; '1038' = 'SteelSeries'; '1B1C' = 'Corsair'; '0951' = 'HyperX'; '03F0' = 'HP'; '0B05' = 'ASUS'; '045E' = 'Microsoft'; '05AC' = 'Apple'; '3434' = 'Keychron'; '1E7D' = 'ROCCAT'; '2516' = 'Cooler Master'; '1AF3' = 'ZOWIE' }
 $pnpOk = [bool](Get-Command Get-PnpDeviceProperty -ErrorAction SilentlyContinue)
 if ($pnpOk) { Import-Module PnpDevice -ErrorAction SilentlyContinue }
@@ -786,7 +786,7 @@ if ($result.keyboards) { Say ("      키보드: {0}" -f ($result.keyboards -join
 if ($result.audio) { Say ("      오디오: {0}" -f ($result.audio -join ', ')) }
 
 # ---------- 네트워크 어댑터·게이트웨이 ----------
-Say '[7/9] 네트워크 연결 확인' Yellow
+Say '[7/10] 네트워크 연결 확인' Yellow
 # 기본 경로(메트릭이 가장 낮은 것) = 실제 인터넷으로 나가는 어댑터. VPN·가상 어댑터를 피함
 $rt = $null
 try { $rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction Stop | Sort-Object { $_.RouteMetric + [int](Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric } | Select-Object -First 1 } catch {}
@@ -813,7 +813,7 @@ if ($cfg) {
 }
 
 # ---------- 핑 (ICMP) ----------
-Say '[8/9] 핑 측정 (대상마다 20회)' Yellow
+Say '[8/10] 핑 측정 (대상마다 20회)' Yellow
 $targets = @()
 if ($gateway) { $targets += ,@('게이트웨이(공유기/스위치)', $gateway, $true) }
 $targets += ,@('KT DNS', '168.126.63.1', $false)
@@ -852,7 +852,7 @@ foreach ($t in $targets) {
 $result.pings = [object[]]$pings
 
 # ---------- 게임사 서버 접속 시간 (TCP 443) ----------
-Say '[9/9] 게임사 웹 서버 접속 시간 (TCP, 게임 매치 서버가 아니라 가까운 웹/CDN 서버)' Yellow
+Say '[9/10] 게임사 웹 서버 접속 시간 (TCP, 게임 매치 서버가 아니라 가까운 웹/CDN 서버)' Yellow
 $hosts = @(
   @('라이엇 (롤·발로란트)', 'www.leagueoflegends.com'),
   @('크래프톤 (배그)', 'pubg.com'),
@@ -892,6 +892,283 @@ foreach ($h in $hosts) {
   $tcp += $o
 }
 $result.tcp = [object[]]$tcp
+
+# ---------- 오류 기록·게임 로그 ----------
+# 윈도우·게임 개발자가 사용자 PC 의 오류를 볼 때처럼, 이미 남아 있는 기록을 읽기만 해요(관리자 권한 없이 되는 것만, 아무것도 바꾸지 않음).
+#  1) 윈도우 이벤트 로그(시스템·응용 프로그램): 블루스크린 정지 코드, 갑자기 꺼짐, 그래픽 드라이버 응답 중지(TDR)·라이브 커널 이벤트,
+#     하드웨어 오류 보고(WHEA), 저장 장치·노하드 연결 오류, 메모리 부족, 프로그램 오류 종료(오류 모듈·예외 코드)·응답 없음, 안티치트 서비스 실패.
+#     메시지 글은 한글 윈도우에서 번역돼 있어 쓰지 않고 원본·번호·값(Properties·EventData)으로만 판단.
+#  2) 오류 보고(WER) 폴더의 Report.wer, 크래시 덤프 파일(헤더에서 정지 코드·예외 코드만 읽음), 크래시 기록 설정(WER·덤프·페이지 파일·테스트 서명).
+#  3) PC방 인기 게임의 로그·크래시 폴더: 롤·롤토체스(경기 로그, 라이엇 클라이언트 VAN 코드), 발로란트·배그(언리얼 엔진 로그·크래시 폴더),
+#     오버워치(오류 보고), 로블록스(로그·오류 코드), 넥슨 게임(남아 있는 BlackCipher 보안 모듈). 결과에는 개수·코드·종류만 넣고 로그 글·사용자 이름은 넣지 않음.
+#  노하드·복원 프로그램 PC 는 재부팅하면 기록이 지워져 '언제부터의 기록인지(from)'를 같이 남김.
+Say '[10/10] 오류 기록·게임 로그 확인 (블루스크린·꺼짐·그래픽 드라이버·하드웨어·게임 오류)' Yellow
+$erDays = 14; $erFrom = (Get-Date).AddDays(-$erDays); $erW = [System.Diagnostics.Stopwatch]::StartNew()
+$er = [ordered]@{ days = $erDays }
+$gameExeRx = '^(League of Legends|LeagueClient\w*|VALORANT(-Win64-Shipping)?|TslGame\w*|ExecPubg|Overwatch|RobloxPlayerBeta|MapleStory|fcz\w*|SuddenAttack\w*|Lineage\w*|RiotClient\w*|Battle\.net|BlackCipher\w*)\.(exe|aes)$'
+# 정지 코드 → [종류, 이름]: gpu 그래픽, hw CPU·메인보드 하드웨어, mem 메모리, drv 드라이버, disk 저장 장치·노하드
+$bcInfo = @{
+  0x116 = @('gpu', 'VIDEO_TDR_FAILURE'); 0x117 = @('gpu', 'VIDEO_TDR_TIMEOUT_DETECTED'); 0x119 = @('gpu', 'VIDEO_SCHEDULER_INTERNAL_ERROR'); 0x10E = @('gpu', 'VIDEO_MEMORY_MANAGEMENT_INTERNAL')
+  0x124 = @('hw', 'WHEA_UNCORRECTABLE_ERROR'); 0x101 = @('hw', 'CLOCK_WATCHDOG_TIMEOUT'); 0x9C = @('hw', 'MACHINE_CHECK_EXCEPTION')
+  0x1A = @('mem', 'MEMORY_MANAGEMENT'); 0x50 = @('mem', 'PAGE_FAULT_IN_NONPAGED_AREA'); 0x19 = @('mem', 'BAD_POOL_HEADER'); 0xC2 = @('mem', 'BAD_POOL_CALLER'); 0x4E = @('mem', 'PFN_LIST_CORRUPT')
+  0x0A = @('drv', 'IRQL_NOT_LESS_OR_EQUAL'); 0xD1 = @('drv', 'DRIVER_IRQL_NOT_LESS_OR_EQUAL'); 0x3B = @('drv', 'SYSTEM_SERVICE_EXCEPTION'); 0x7E = @('drv', 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED'); 0x1E = @('drv', 'KMODE_EXCEPTION_NOT_HANDLED')
+  0x133 = @('drv', 'DPC_WATCHDOG_VIOLATION'); 0x9F = @('drv', 'DRIVER_POWER_STATE_FAILURE'); 0x139 = @('drv', 'KERNEL_SECURITY_CHECK_FAILURE')
+  0x7A = @('disk', 'KERNEL_DATA_INPAGE_ERROR'); 0x77 = @('disk', 'KERNEL_STACK_INPAGE_ERROR'); 0xEF = @('disk', 'CRITICAL_PROCESS_DIED'); 0xF4 = @('disk', 'CRITICAL_OBJECT_TERMINATION'); 0x7B = @('disk', 'INACCESSIBLE_BOOT_DEVICE')
+}
+function BcCode($v) { try { $s = ([string]$v).Trim(); if ($s -match '^0x([0-9a-fA-F]{1,8})') { return [int64]('0x' + $matches[1]) }; if ($s -match '^\d+$') { return [int64]$s } } catch {}; return $null }
+function BcHex($c) { return ('0x{0:X}' -f [int64]$c) }
+# 이벤트 값: EventData 이름(있으면) → 값, 없으면 순서(Properties)
+function EvD($e) { $d = @{}; try { foreach ($x in @(([xml]$e.ToXml()).Event.EventData.Data)) { if ($x -and $x.Name) { $d[[string]$x.Name] = [string]$x.'#text' } } } catch {}; return $d }
+function EvP($e, $i) { try { return [string]$e.Properties[$i].Value } catch { return $null } }
+# 로그 읽기: 정한 원본(Provider) 의 최근 $erDays 일만(XPath - 없는 원본 이름은 그냥 안 맞음). 결과 @{ ok 읽음; list 이벤트(최신부터) }.
+#  -ErrorAction Stop 으로 '맞는 이벤트 없음'과 '못 읽음(권한·서비스)'을 나눔
+function EvLog($log, $provs) {
+  $q = '*[System[(' + ((@($provs) | ForEach-Object { "Provider[@Name='" + $_ + "']" }) -join ' or ') + ') and TimeCreated[timediff(@SystemTime) <= ' + ([int64]$erDays * 86400000) + ']]]'
+  try { return @{ ok = $true; list = @(Get-WinEvent -LogName $log -FilterXPath $q -MaxEvents 3000 -ErrorAction Stop | Where-Object { $_ -and $_.TimeCreated -ge $erFrom }) } }
+  catch { if ([string]$_.FullyQualifiedErrorId -match 'NoMatching') { return @{ ok = $true; list = @() } }; return @{ ok = $false; list = @() } }
+}
+# 오류 모듈·예외 코드 → 원인 종류: gpu 그래픽 드라이버, dx DirectX, ovl 오버레이(화면 위 프로그램), rt 실행 파일 런타임(VC++), ac 안티치트,
+#  io 파일을 못 읽음(노하드·게임 디스크), hw CPU·램 불안정 의심, ff 프로그램이 스스로 끝냄(fail-fast - 게임·안티치트), mem 메모리 손상
+function ModKind($m, $c) {
+  $m = ([string]$m).ToLowerInvariant(); $c = ([string]$c).ToLowerInvariant() -replace '^0x', ''
+  if ($m -match '^(nvwgf2um|nvd3dum|nvoglv|nvgpucomp|nvldumd|nvwgf2|atidxx|amdxx|amdxc|atiumd|aticfx|atio6axx|amdvlk|igd10|igd12|igdumd|igxe|igc64|ig\w*icd|nvcuda|vulkan-1)') { return 'gpu' }
+  if ($m -match '^(d3d11|d3d12|d3d12core|dxgi|d3d9|d3dcompiler)') { return 'dx' }
+  if ($m -match '^(gameoverlayrenderer|discordhook|rtsshooks|graphics-hook|nvspcap|overlay|obs-|bdcam|xsplit|mirillis|action_x64|fpsmon)') { return 'ovl' }
+  if ($m -match '^(msvcp\d|vcruntime\d|ucrtbase|msvcr\d|mfc\d|concrt)') { return 'rt' }
+  if ($m -match '^(blackcipher|xhunter|x3\.xem|beclient|easyanticheat|vgk|vgc|gameguard|npgg|bcrypt)') { return 'ac' }
+  if ($c -in @('c0000006', 'c000009c', 'c000009d', 'c000020c', 'c0000185')) { return 'io' }
+  if ($c -in @('c000001d', 'c0000096')) { return 'hw' }
+  if ($c -in @('c0000135', 'c0000142', 'c000007b')) { return 'rt' }
+  if ($c -eq 'c0000374') { return 'mem' }
+  if ($c -eq 'c0000409') { return 'ff' }
+  return ''
+}
+# 덤프 파일 헤더만 읽음: 커널 덤프(PAGEDU64 - 정지 코드 0x38), 사용자 덤프(MDMP - 예외 스트림의 예외 코드). 디버거 없이 코드만
+function DumpCode($p) {
+  $fs = $null
+  try {
+    $fs = [System.IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $br = New-Object System.IO.BinaryReader($fs)
+    $h = $br.ReadBytes(0x60); if ($h.Length -lt 0x20) { return $null }
+    $sig = [Text.Encoding]::ASCII.GetString($h, 0, 8)
+    if ($sig -eq 'PAGEDU64' -and $h.Length -ge 0x40) { return @{ k = 'bc'; c = [int64][BitConverter]::ToUInt32($h, 0x38) } }
+    if ($sig.StartsWith('MDMP')) {
+      $ns = [BitConverter]::ToUInt32($h, 8); $rva = [BitConverter]::ToUInt32($h, 12)
+      if ($ns -le 0 -or $ns -gt 512 -or $rva -ge $fs.Length) { return $null }
+      [void]$fs.Seek($rva, 'Begin'); $dir = $br.ReadBytes([int]$ns * 12)
+      for ($i = 0; $i + 12 -le $dir.Length; $i += 12) {
+        if ([BitConverter]::ToUInt32($dir, $i) -eq 6) { $r = [BitConverter]::ToUInt32($dir, $i + 8); if ($r + 12 -gt $fs.Length) { return $null }; [void]$fs.Seek($r + 8, 'Begin'); return @{ k = 'ex'; c = ('{0:x8}' -f $br.ReadUInt32()) } }
+      }
+    }
+  } catch {} finally { if ($fs) { try { $fs.Dispose() } catch {} } }
+  return $null
+}
+# 로그 파일 끝부분 글(게임이 열어 둔 파일도 읽히게 공유 읽기, 끝 1MB 까지). UTF-16 이면 그것으로
+function LogTail($p, [int]$max) {
+  $fs = $null
+  try {
+    $fs = [System.IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $len = $fs.Length; $n = [int][math]::Min($len, $max)
+    if ($len -gt $n) { [void]$fs.Seek($len - $n, 'Begin') }
+    $b = New-Object byte[] $n; $r = 0; while ($r -lt $n) { $k = $fs.Read($b, $r, $n - $r); if ($k -le 0) { break }; $r += $k }
+    $z = 0; $sn = [math]::Min($r, 400); for ($i = 1; $i -lt $sn; $i += 2) { if ($b[$i] -eq 0) { $z++ } }
+    if ($sn -ge 40 -and $z -gt $sn / 4) { $o = $(if ((($len - $r) % 2) -eq 1) { 1 } else { 0 }); return [Text.Encoding]::Unicode.GetString($b, $o, $r - $o) }
+    return [Text.Encoding]::UTF8.GetString($b, 0, $r)
+  } catch { return $null } finally { if ($fs) { try { $fs.Dispose() } catch {} } }
+}
+# 게임 로그에서 찾는 것(언리얼 엔진·DirectX·Vulkan 공통 문구): gpu 그래픽 장치 제거·응답 없음(TDR), vram 그래픽 메모리 부족, oom 메모리 부족,
+#  crash 치명적 오류·접근 위반, net 서버 연결 끊김
+$logPat = [ordered]@{
+  gpu = 'DXGI_ERROR_DEVICE_(REMOVED|HUNG|RESET)|DXGI_ERROR_DRIVER_INTERNAL_ERROR|887a000[567]|887a0020|GPU crashed or D3D device removed|D3D device (was |being |has been )?(removed|lost)|rendering device has been lost|VK_ERROR_DEVICE_LOST'
+  vram = 'Out of video memory'
+  oom = 'Ran out of memory|E_OUTOFMEMORY|8007000E|\bOut of memory\b|bad_alloc'
+  crash = 'LowLevelFatalError|Fatal error|EXCEPTION_ACCESS_VIOLATION|Unhandled Exception|BugSplat|Critical error'
+  net = 'Connection TIMED OUT|Network Failure|Disconnection Notification|Unable to connect|ConnectionLost'
+}
+function LogKinds($t) { $o = @(); if ($t) { foreach ($k in $logPat.Keys) { if ([regex]::IsMatch($t, $logPat[$k], 'IgnoreCase')) { $o += $k } } }; return $o }
+# 최근 $erDays 일 안에 바뀐 파일(새것부터 $n 개)
+function RecentFiles($dir, $filter, [int]$n, [switch]$Recurse) {
+  if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return @() }
+  try { return @(Get-ChildItem -LiteralPath $dir -Filter $filter -File -Recurse:$Recurse -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $erFrom } | Sort-Object LastWriteTime -Descending | Select-Object -First $n) } catch { return @() }
+}
+function TimeTxt($t) { try { return ([datetime]$t).ToString('MM-dd HH:mm') } catch { return $null } }
+# 게임 한 개의 결과: id, logs 훑은 로그 수, k 종류별 로그 수(gpu 등), crash 크래시 폴더·보고 수, last 마지막 크래시, codes 오류·예외 코드
+function GameRec($id) { return [ordered]@{ id = $id; logs = 0; k = [ordered]@{}; crash = 0; last = $null; codes = (New-Object System.Collections.ArrayList) } }
+function RecKinds($g, $kinds) { foreach ($k in @($kinds)) { if (-not $k) { continue }; if ($g.k.Contains($k)) { $g.k[$k]++ } else { $g.k[$k] = 1 } } }
+function RecCode($g, $c) { if ($c -and $g.codes.Count -lt 8 -and -not $g.codes.Contains([string]$c)) { [void]$g.codes.Add([string]$c) } }
+function RecLast($g, $t) { $s = TimeTxt $t; if ($s -and (-not $g.last -or $s -gt $g.last)) { $g.last = $s } }
+# 언리얼 엔진 크래시 폴더(발로란트·배그 Saved\Crashes): 폴더마다 하나의 크래시. CrashContext.runtime-xml 의 종류·오류 문구, 덤프의 예외 코드
+function UeCrashes($g, $dir) {
+  if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return }
+  $ds = @(); try { $ds = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $erFrom } | Sort-Object LastWriteTime -Descending) } catch {}
+  $g.crash += $ds.Count
+  foreach ($d in @($ds | Select-Object -First 6)) {
+    RecLast $g $d.LastWriteTime
+    $x = Join-Path $d.FullName 'CrashContext.runtime-xml'
+    if (Test-Path -LiteralPath $x) {
+      $t = LogTail $x 262144
+      $em = $null; if ($t -match '<ErrorMessage>([\s\S]{0,600}?)</ErrorMessage>') { $em = $matches[1] }
+      $ct = $null; if ($t -match '<CrashType>(\w+)</CrashType>') { $ct = $matches[1] }
+      $ks = @(LogKinds $em); if ($ct -eq 'GPUCrash' -and $ks -notcontains 'gpu') { $ks += 'gpu' }; if ($ct -eq 'OutOfMemory' -and $ks -notcontains 'oom') { $ks += 'oom' }; if ($ct -eq 'Hang') { $ks += 'hang' }
+      if (-not $ks.Count) { $ks = @('crash') }; RecKinds $g $ks
+    } else { RecKinds $g @('crash') }
+    foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -Filter '*.dmp' -File -ErrorAction SilentlyContinue | Select-Object -First 1)) { $dc = DumpCode $f.FullName; if ($dc -and $dc.k -eq 'ex') { RecCode $g $dc.c } }
+  }
+}
+$la = $env:LOCALAPPDATA; $pd = $env:ProgramData
+try {
+  # 1) 윈도우 이벤트 로그
+  $sysP = @('Microsoft-Windows-Kernel-Power', 'EventLog', 'Microsoft-Windows-WER-SystemErrorReporting', 'BugCheck', 'Display', 'nvlddmkm', 'amdkmdag', 'amdkmdap', 'Microsoft-Windows-WHEA-Logger',
+    'disk', 'stornvme', 'storahci', 'storport', 'iaStorAC', 'iaStorAVC', 'iaStorA', 'Ntfs', 'Microsoft-Windows-Ntfs', 'iScsiPrt', 'volmgr', 'Microsoft-Windows-Resource-Exhaustion-Detector',
+    'Microsoft-Windows-MemoryDiagnostics-Results', 'Service Control Manager')
+  $sl = EvLog 'System' $sysP; $er.sysOk = $sl.ok
+  $bsod = @{}; $off = 0; $unexp = 0; $tdr = 0; $nv = 0; $amd = 0; $wh = [ordered]@{ fatal = 0; cpu = 0; pcie = 0; mem = 0 }; $dkN = 0; $ntN = 0; $isN = 0; $oom = 0; $md = $null; $acSvc = @(); $noDump = 0
+  $acRx = 'vgc|vgk|vanguard|battleye|beservice|easyanticheat|xhunter|wellbia|blackcipher|ngs|gameguard|nprotect|npggsvc'
+  foreach ($e in $sl.list) {
+    $p = [string]$e.ProviderName; $id = [int]$e.Id; $lv = [int]$e.Level
+    if ($p -eq 'Microsoft-Windows-Kernel-Power' -and $id -eq 41) {
+      $d = EvD $e; $c = BcCode $d['BugcheckCode']; if ($null -eq $c) { $c = BcCode (EvP $e 0) }
+      if ($c) { $hx = BcHex $c; if (-not $bsod.ContainsKey($hx)) { $bsod[$hx] = @{ a = 0; b = 0 } }; $bsod[$hx].a++ } else { $off++ }
+    }
+    elseif ($p -eq 'EventLog' -and $id -eq 6008) { $unexp++ }
+    elseif (($p -eq 'Microsoft-Windows-WER-SystemErrorReporting' -or $p -eq 'BugCheck') -and $id -eq 1001) {
+      $c = BcCode (EvP $e 0); if ($c) { $hx = BcHex $c; if (-not $bsod.ContainsKey($hx)) { $bsod[$hx] = @{ a = 0; b = 0 } }; $bsod[$hx].b++ }
+    }
+    elseif ($p -eq 'Display' -and $id -eq 4101) { $tdr++ }
+    elseif ($p -eq 'nvlddmkm' -and $lv -le 3) { $nv++ }
+    elseif ($p -match '^amdkmda[gp]$' -and $lv -le 3) { $amd++ }
+    elseif ($p -eq 'Microsoft-Windows-WHEA-Logger') {
+      # 18·46 치명적(바로 블루스크린 0x124), 19 CPU·캐시 수정된 오류, 17 PCIe(그래픽카드·NVMe 슬롯), 47 메모리. 그 밖의 번호는 수준(오류=치명적)으로
+      if ($id -eq 18 -or $id -eq 46 -or ($lv -le 2 -and $id -notin @(17, 19, 47))) { $wh.fatal++ } elseif ($id -eq 19) { $wh.cpu++ } elseif ($id -eq 17) { $wh.pcie++ } elseif ($id -eq 47) { $wh.mem++ }
+    }
+    elseif ($p -eq 'disk' -and $id -in @(7, 11, 51, 153, 157)) { $dkN++ }
+    elseif ($p -match '^(stornvme|storahci|storport|iaStorA\w*)$' -and $id -in @(11, 129)) { $dkN++ }
+    elseif ($p -match 'Ntfs$' -and $id -in @(55, 140)) { $ntN++ }
+    elseif ($p -eq 'iScsiPrt' -and $id -in @(9, 20, 39)) { $isN++ }
+    elseif ($p -eq 'volmgr' -and $id -in @(46, 161)) { $noDump++ }
+    elseif ($p -eq 'Microsoft-Windows-Resource-Exhaustion-Detector' -and $id -eq 2004) { $oom++ }
+    elseif ($p -eq 'Microsoft-Windows-MemoryDiagnostics-Results') { if ($id -in @(1102, 1202)) { $md = 'fail' } elseif ($id -in @(1101, 1201) -and $md -ne 'fail') { $md = 'pass' } }
+    elseif ($p -eq 'Service Control Manager' -and $id -in @(7000, 7001, 7009, 7023, 7031, 7034)) { $sn = EvP $e 0; if ($sn -and $sn -match $acRx -and $acSvc.Count -lt 6 -and $acSvc -notcontains $sn) { $acSvc += $sn } }
+  }
+  # 블루스크린: 같은 코드는 꺼짐 기록(41)·블루스크린 보고(1001) 중 많은 쪽 횟수(같은 블루스크린이 두 기록에 다 남음)
+  $er.bsod = [object[]]@($bsod.Keys | ForEach-Object { $n = [math]::Max($bsod[$_].a, $bsod[$_].b); $c = BcCode $_; $inf = $bcInfo[[int]$c]; [ordered]@{ c = $_; n = $n; k = $(if ($inf) { $inf[0] } else { '' }); nm = $(if ($inf) { $inf[1] } else { $null }) } } | Sort-Object @{ Expression = { $_.n }; Descending = $true } | Select-Object -First 6)
+  $er.off = $off; $er.unexp = $unexp; $er.tdr = $tdr; $er.nv = $nv; $er.amd = $amd; $er.whea = $wh; $er.disk = $dkN; $er.ntfs = $ntN; $er.iscsi = $isN; $er.oom = $oom; $er.memDiag = $md; $er.acSvc = [object[]]$acSvc; $er.noDump = $noDump
+  # 응용 프로그램 로그: 오류 종료(1000 - 프로그램·오류 모듈·예외 코드·경로), 응답 없음(1002), 오류 보고(1001 - 라이브 커널 이벤트 141·117 등 = 블루스크린 없이 복구된 그래픽 멈춤)
+  $al = EvLog 'Application' @('Application Error', 'Application Hang', 'Windows Error Reporting'); $er.appOk = $al.ok
+  $crash = @{}; $hang = @{}; $lke = @{}
+  foreach ($e in $al.list) {
+    $p = [string]$e.ProviderName; $id = [int]$e.Id
+    if ($p -eq 'Application Error' -and $id -eq 1000) {
+      $exe = EvP $e 0; if (-not $exe) { continue }; $mod = EvP $e 3; $code = ([string](EvP $e 6)).ToLowerInvariant() -replace '^0x', ''; $path = EvP $e 10
+      $key = ($exe + '|' + $mod + '|' + $code).ToLowerInvariant()
+      if (-not $crash.ContainsKey($key)) { $crash[$key] = [ordered]@{ exe = $exe; mod = $mod; code = $code; k = (ModKind $mod $code); n = 0; last = $null; nx = $(if ($path -match '\\(Nexon|NCSOFT|PURPLE|Riot Games|Steam|Battle\.net|Blizzard)\\') { $matches[1] } else { $null }) } }
+      $crash[$key].n++; $s = TimeTxt $e.TimeCreated; if ($s -and (-not $crash[$key].last -or $s -gt $crash[$key].last)) { $crash[$key].last = $s }
+    }
+    elseif ($p -eq 'Application Hang' -and $id -eq 1002) { $exe = EvP $e 0; if ($exe) { $kk = $exe.ToLowerInvariant(); if (-not $hang.ContainsKey($kk)) { $hang[$kk] = [ordered]@{ exe = $exe; n = 0 } }; $hang[$kk].n++ } }
+    elseif ($p -eq 'Windows Error Reporting' -and $id -eq 1001 -and (EvP $e 2) -eq 'LiveKernelEvent') { $c = ([string](EvP $e 5)).ToLowerInvariant(); if ($c) { if (-not $lke.ContainsKey($c)) { $lke[$c] = 0 }; $lke[$c]++ } }
+  }
+  # 2) 오류 보고 폴더(WER): 이벤트 로그가 지워졌거나 덜 남았을 때 보탬(같은 묶음은 많은 쪽 횟수)
+  $werN = 0; $werAdd = @{}
+  $werDirs = @(); foreach ($b in @($pd, $la)) { if ($b) { $werDirs += (Join-Path $b 'Microsoft\Windows\WER\ReportArchive'); $werDirs += (Join-Path $b 'Microsoft\Windows\WER\ReportQueue') } }
+  foreach ($wd in $werDirs) {
+    if (-not $wd -or -not (Test-Path -LiteralPath $wd)) { continue }
+    $rs = @(); try { $rs = @(Get-ChildItem -LiteralPath $wd -Directory -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $erFrom } | Sort-Object LastWriteTime -Descending | Select-Object -First 40) } catch {}
+    foreach ($r in $rs) {
+      $wf = Join-Path $r.FullName 'Report.wer'; if (-not (Test-Path -LiteralPath $wf)) { continue }
+      $kv = @{}; try { foreach ($ln in @(Get-Content -LiteralPath $wf -Encoding Unicode -TotalCount 80 -ErrorAction Stop)) { if ($ln -match '^([^=]{1,40})=(.*)$') { $kv[$matches[1]] = $matches[2] } } } catch { continue }
+      $et = [string]$kv['EventType']; if ($et -notmatch '^(APPCRASH|BEX|BEX64)$') { continue }
+      $werN++; $exe = [string]$kv['Sig[0].Value']; if (-not $exe) { continue }; $mod = [string]$kv['Sig[3].Value']; $code = ([string]$kv['Sig[6].Value']).ToLowerInvariant() -replace '^0x', ''
+      $key = ($exe + '|' + $mod + '|' + $code).ToLowerInvariant(); if (-not $werAdd.ContainsKey($key)) { $werAdd[$key] = [ordered]@{ exe = $exe; mod = $mod; code = $code; n = 0; last = $null } }
+      $werAdd[$key].n++; $s = TimeTxt $r.LastWriteTime; if ($s -and (-not $werAdd[$key].last -or $s -gt $werAdd[$key].last)) { $werAdd[$key].last = $s }
+    }
+  }
+  foreach ($key in $werAdd.Keys) {
+    $w = $werAdd[$key]
+    if ($crash.ContainsKey($key)) { if ($w.n -gt $crash[$key].n) { $crash[$key].n = $w.n }; if ($w.last -gt $crash[$key].last) { $crash[$key].last = $w.last } }
+    else { $crash[$key] = [ordered]@{ exe = $w.exe; mod = $w.mod; code = $w.code; k = (ModKind $w.mod $w.code); n = $w.n; last = $w.last; nx = $null } }
+  }
+  $er.wer = $werN
+  # 게임(알려진 실행 파일·게임 폴더)을 먼저, 그다음 많은 것부터 8개까지
+  $er.crash = [object[]]@($crash.Values | Sort-Object @{ Expression = { [int](([string]$_.exe) -match $gameExeRx -or [bool]$_.nx) }; Descending = $true }, @{ Expression = { $_.n }; Descending = $true } | Select-Object -First 8)
+  $er.hang = [object[]]@($hang.Values | Sort-Object @{ Expression = { $_.n }; Descending = $true } | Select-Object -First 5)
+  $er.lke = [object[]]@($lke.Keys | ForEach-Object { [ordered]@{ c = $_; n = $lke[$_] } } | Sort-Object @{ Expression = { $_.n }; Descending = $true } | Select-Object -First 5)
+  # 기록 범위: 시스템 로그의 가장 오래된 기록이 $erDays 일 안쪽이면(노하드·복원·로그 지움) 그때부터만 볼 수 있음
+  try { $old = Get-WinEvent -LogName 'System' -MaxEvents 1 -Oldest -ErrorAction Stop; if ($old -and $old.TimeCreated -gt $erFrom) { $er.from = $old.TimeCreated.ToString('yyyy-MM-dd HH:mm') } } catch {}
+  # 커널 덤프(블루스크린): 폴더는 보통 관리자만 열 수 있음 → 못 열면 'admin'(없다는 뜻이 아님)
+  $mdDir = $(if ($env:windir) { Join-Path $env:windir 'Minidump' } else { $null })
+  if ($mdDir -and (Test-Path -LiteralPath $mdDir)) {
+    try {
+      $dm = @(Get-ChildItem -LiteralPath $mdDir -Filter '*.dmp' -File -ErrorAction Stop | Where-Object { $_.LastWriteTime -ge $erFrom } | Sort-Object LastWriteTime -Descending)
+      $dcs = @(); foreach ($f in @($dm | Select-Object -First 5)) { $dc = DumpCode $f.FullName; if ($dc -and $dc.k -eq 'bc' -and $dc.c) { $h = BcHex $dc.c; if ($dcs -notcontains $h) { $dcs += $h } } }
+      $er.dmp = [ordered]@{ n = $dm.Count; last = $(if ($dm.Count) { TimeTxt $dm[0].LastWriteTime } else { $null }); codes = [object[]]$dcs }
+    } catch { $er.dmp = 'admin' }
+  }
+  # 크래시 기록 설정: WER 꺼짐(설정·정책·서비스 사용 안 함), 덤프 끔, 페이지 파일 없음(덤프도 못 남기고 메모리 부족 꺼짐이 잦음), 테스트 서명·디버그 부팅(안티치트가 막음)
+  $er.werOff = ((RegVal 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' 'Disabled') -eq 1 -or (RegVal 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting' 'Disabled') -eq 1 -or (RegVal 'HKLM:\SYSTEM\CurrentControlSet\Services\WerSvc' 'Start') -eq 4)
+  $cde = RegVal 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' 'CrashDumpEnabled'; $er.dumpOff = ($null -ne $cde -and [int]$cde -eq 0)
+  try { $pfu = @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop); $er.noPf = ($pfu.Count -eq 0) } catch {}
+  $sso = [string](RegVal 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SystemStartOptions'); $er.testSign = ($sso -match '\bTESTSIGNING\b|\bDEBUG\b')
+} catch { $er.err = $true }
+
+# 3) 게임 로그·크래시 폴더
+$games = New-Object System.Collections.ArrayList
+try {
+  # 롤·롤토체스(같은 롤 클라이언트): 설치 위치는 라이엇 클라이언트의 설치 기록(product_settings.yaml)에서, 없으면 기본 위치. 경기마다 r3dlog
+  $lolDirs = @()
+  $rm = $(if ($pd) { Join-Path $pd 'Riot Games\Metadata' } else { $null })
+  if ($rm -and (Test-Path -LiteralPath $rm)) { foreach ($f in @(Get-ChildItem -LiteralPath $rm -Recurse -Filter '*.product_settings.yaml' -File -ErrorAction SilentlyContinue)) {
+    if ($f.Name -notmatch '^league_of_legends\.') { continue }
+    try { foreach ($ln in @(Get-Content -LiteralPath $f.FullName -TotalCount 60 -ErrorAction Stop)) { if ($ln -match '^\s*product_install_full_path:\s*"?(.+?)"?\s*$') { $lolDirs += ($matches[1] -replace '/', [IO.Path]::DirectorySeparatorChar) } } } catch {}
+  } }
+  foreach ($dv in @('C', 'D', 'E')) { if ([IO.Directory]::Exists($dv + ':\')) { $lolDirs += ($dv + ':\Riot Games\League of Legends') } }
+  $g = GameRec 'lol'; $lolSeen = $false
+  foreach ($ld in @($lolDirs | Select-Object -Unique)) {
+    $gl = Join-Path $ld 'Logs\GameLogs'; if (-not (Test-Path -LiteralPath $gl)) { continue }
+    $lolSeen = $true
+    foreach ($f in @(RecentFiles $gl '*r3dlog.txt' 10 -Recurse)) { $g.logs++; RecKinds $g (LogKinds (LogTail $f.FullName 1048576)) }
+    break
+  }
+  # 라이엇 클라이언트 로그의 뱅가드 오류 코드(VAN) - 롤·발로란트 공통(개인 설정·로그인 정보가 든 Data 폴더는 읽지 않음)
+  $van = @(); if ($la) { foreach ($f in @(RecentFiles (Join-Path $la 'Riot Games\Riot Client\Logs') '*.log' 4 -Recurse)) { foreach ($m in [regex]::Matches([string](LogTail $f.FullName 1048576), '\bVAN[ :]{0,2}(-?\d{1,5})\b')) { $v = 'VAN ' + $m.Groups[1].Value; if ($van -notcontains $v -and $van.Count -lt 6) { $van += $v } } } }
+  $er.van = [object[]]$van
+  if ($lolSeen) { [void]$games.Add($g) }
+  if ($la) {
+    # 발로란트·배그(언리얼 엔진): Saved\Logs 의 게임 로그(지난 판은 -backup-), Saved\Crashes 크래시 폴더
+    foreach ($ue in @(@('val', 'VALORANT', 'ShooterGame*.log'), @('pubg', 'TslGame', 'TslGame*.log'))) {
+      $sv = Join-Path $la ($ue[1] + '\Saved'); if (-not (Test-Path -LiteralPath $sv)) { continue }
+      $g = GameRec $ue[0]
+      foreach ($f in @(RecentFiles (Join-Path $sv 'Logs') $ue[2] 6)) { $g.logs++; RecKinds $g (LogKinds (LogTail $f.FullName 1048576)) }
+      UeCrashes $g (Join-Path $sv 'Crashes')
+      [void]$games.Add($g)
+    }
+    # 로블록스: logs 의 플레이어 로그(오류 코드 Error Code: 277 등), 같은 폴더의 덤프
+    $rl = Join-Path $la 'Roblox\logs'
+    if (Test-Path -LiteralPath $rl) {
+      $g = GameRec 'rbx'
+      foreach ($f in @(RecentFiles $rl '*Player*.log' 6)) { $t = LogTail $f.FullName 1048576; $g.logs++; RecKinds $g (LogKinds $t); foreach ($m in [regex]::Matches([string]$t, 'Error Code:\s*(\d{3})')) { RecCode $g $m.Groups[1].Value } }
+      foreach ($f in @(RecentFiles $rl '*.dmp' 20 -Recurse)) { $g.crash++; RecLast $g $f.LastWriteTime }
+      [void]$games.Add($g)
+    }
+  }
+  # 오버워치: 문서\Overwatch\Logs\Errors 에 오류 보고(.txt)가 생기면 게임 오류(없으면 오류 보고 없음). BLZOWCLI 오류 코드
+  $docs = $null; try { $docs = [Environment]::GetFolderPath('MyDocuments') } catch {}
+  foreach ($od in @($docs, $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'OneDrive\Documents' }))) {
+    if (-not $od) { continue }; $ow = Join-Path $od 'Overwatch\Logs'; if (-not (Test-Path -LiteralPath $ow)) { continue }
+    $g = GameRec 'ow'
+    foreach ($f in @(RecentFiles (Join-Path $ow 'Errors') '*.txt' 10 -Recurse)) { $t = LogTail $f.FullName 524288; $g.crash++; RecLast $g $f.LastWriteTime; $ks = @(LogKinds $t); if (-not $ks.Count) { $ks = @('crash') }; RecKinds $g $ks; foreach ($m in [regex]::Matches([string]$t, 'BLZOWCLI\d{8}')) { RecCode $g $m.Value } }
+    [void]$games.Add($g); break
+  }
+  # 넥슨 게임 보안(BlackCipher): 넥슨 게임이 꺼졌는데 보안 모듈만 남아 있으면 다음 실행 때 NGS 초기화 오류(0xE1600301)
+  $pl = @(Get-Process -ErrorAction SilentlyContinue); $bc = @($pl | Where-Object { [string]$_.ProcessName -match '^BlackCipher' }); $nx = @($pl | Where-Object { [string]$_.ProcessName -match '^(MapleStory|fczf|fcz|SuddenAttack)$' })
+  $er.ngsLeft = ($bc.Count -gt 0 -and $nx.Count -eq 0)
+  # 뱅가드 부팅 상태 파일(문제가 생기면 다시 켜도 같은 오류 - 라이엇 안내: 지우고 재부팅)
+  if ($env:windir -and (Test-Path -LiteralPath (Join-Path $env:windir 'vgkbootstatus.dat'))) { $er.vgkBoot = $true }
+} catch { $er.gerr = $true }
+$er.games = [object[]]@($games)
+$er.ms = [int]$erW.ElapsedMilliseconds
+$result.errs = $er
+$bsodN = 0; foreach ($b in @($er.bsod)) { $bsodN += [int]$b.n }; $lkeN = 0; foreach ($b in @($er.lke)) { if ([string]$b.c -match '^(141|117|1a1|1b8|193)$') { $lkeN += [int]$b.n } }
+$wheaN = 0; if ($er.whea) { $wheaN = [int]$er.whea.fatal + [int]$er.whea.cpu + [int]$er.whea.pcie + [int]$er.whea.mem }
+if (-not $er.sysOk) { Say '      윈도우 이벤트 로그를 못 읽었어요(이벤트 로그 서비스 꺼짐·손상) - 블루스크린·꺼짐 기록은 확인 못 함' }
+Say ("      최근 {0}일{1}: 블루스크린 {2}번 · 갑자기 꺼짐 {3}번 · 그래픽 드라이버 응답 중지 {4}번 · 하드웨어 오류 {5}번 · 프로그램 오류 종료 {6}가지 · 게임 기록 {7}개" -f $erDays, $(if ($er.from) { '(기록은 ' + $er.from + '부터)' } else { '' }), $bsodN, [int]$er.off, ([int]$er.tdr + $lkeN), $wheaN, @($er.crash).Count, @($er.games).Count)
 
 # ---------- 요약 ----------
 $warns = New-Object System.Collections.ArrayList
@@ -1021,6 +1298,77 @@ try {
       if ($lk -gt 0 -and $lk -lt 1000) { [void]$warns.Add(("랜 연결 속도 {0}Mbps - 1Gbps 가 아니에요: 랜선(8가닥 모두 연결된 Cat5e 이상)·허브 포트 확인" -f $lk)) }
       elseif ($lk -ge 1000) { [void]$oks.Add(("유선 랜 {0}Mbps" -f $lk)) }
     }
+  }
+} catch {}
+# 오류 기록·게임 로그(웹 앱 판정과 같은 기준·문구)
+try {
+  $er = $result.errs
+  if ($er) {
+    $kAdv = @{
+      gpu = '그래픽 드라이버를 DDU 로 지우고 다시 설치(모든 좌석 같은 판), 그래픽카드 오버클럭 끄기, 온도·보조 전원 케이블·파워 확인'
+      hw = 'BIOS 기본값(XMP·오버클럭 끄기)·BIOS 업데이트(인텔 13·14세대는 마이크로코드), CPU 온도·쿨러·파워 확인'
+      mem = 'XMP 끄고 메모리 검사(윈도우 메모리 진단·MemTest86), 램을 하나씩 꽂아 확인'
+      drv = '칩셋·랜·저장 장치 드라이버 업데이트, 최근 설치한 관리·보안 프로그램 확인'
+      disk = '저장 장치 상태(CrystalDiskInfo)·케이블 확인, 노하드면 스위치·랜선·서버 디스크 확인'
+    }
+    $bs = @($er.bsod); $bsN = 0; foreach ($b in $bs) { $bsN += [int]$b.n }
+    if ($bsN) {
+      $top = $bs[0]; $adv = $kAdv[[string]$top.k]; if (-not $adv) { $adv = '정지 코드로 원인 확인(같은 코드가 여러 좌석이면 드라이버·이미지, 한 좌석만이면 부품)' }
+      [void]$warns.Add(('블루스크린 {0}번 (최근 {1}일: {2}) - {3}' -f $bsN, $er.days, ((@($bs | Select-Object -First 3) | ForEach-Object { '{0}{1} {2}번' -f $_.c, $(if ($_.nm) { ' ' + $_.nm } else { '' }), $_.n }) -join ', '), $adv))
+    }
+    elseif ($er.dmp -is [System.Collections.IDictionary] -and [int]$er.dmp.n -gt 0) { [void]$warns.Add(('블루스크린 기록(덤프) {0}개{1} - 정지 코드로 원인 확인' -f $er.dmp.n, $(if (@($er.dmp.codes).Count) { ' (' + (@($er.dmp.codes) -join ', ') + ')' } else { '' }))) }
+    if ([int]$er.off -gt 0) { [void]$warns.Add(('갑자기 꺼짐 {0}번 (블루스크린 기록 없이 - 전원 버튼을 길게 누른 때도 포함) - 게임 중 꺼졌다면 파워(용량·노후)·멀티탭·과열, 오버클럭·XMP 확인' -f $er.off)) }
+    $lkG = 0; foreach ($l in @($er.lke)) { if ([string]$l.c -match '^(141|117|1a1|1b8|193)$') { $lkG += [int]$l.n } }
+    $tdrN = [int]$er.tdr + $lkG
+    if ($tdrN -gt 0) { [void]$warns.Add(('그래픽 드라이버 응답 중지 {0}번 (화면 멈춤·게임 꺼짐) - {1}' -f $tdrN, $kAdv.gpu)) }
+    $wh = $er.whea
+    if ($wh) {
+      if ([int]$wh.fatal -gt 0) { [void]$warns.Add(('치명적 하드웨어 오류(WHEA) {0}번 - {1}' -f $wh.fatal, $kAdv.hw)) }
+      if ([int]$wh.cpu -gt 0) { [void]$warns.Add(('CPU 하드웨어 오류(수정됨) {0}번 - 오버클럭·언더볼트·XMP 끄기, BIOS 업데이트, CPU 온도 확인' -f $wh.cpu)) }
+      if ([int]$wh.mem -gt 0) { [void]$warns.Add(('메모리 하드웨어 오류(수정됨) {0}번 - {1}' -f $wh.mem, $kAdv.mem)) }
+      if ([int]$wh.pcie -ge 5) { [void]$warns.Add(('PCIe 오류 {0}번 - 그래픽카드·NVMe 다시 꽂기, 라이저 케이블 빼기, BIOS 에서 슬롯 속도(Gen4·Gen3) 고정, 칩셋 드라이버 업데이트' -f $wh.pcie)) }
+    }
+    if ([int]$er.disk -gt 0) { [void]$warns.Add(('저장 장치 오류 {0}번 - {1}' -f $er.disk, $kAdv.disk)) }
+    if ([int]$er.iscsi -gt 0) { [void]$warns.Add(('노하드 연결 오류 {0}번 - 스위치 포트·랜선·랜카드 절전 끄기, 사람 많은 시간 서버 디스크·네트워크 부하 확인' -f $er.iscsi)) }
+    if ([int]$er.ntfs -gt 0) { [void]$warns.Add(('파일 시스템 오류 {0}번 - 게임 디스크 검사(chkdsk, 관리자), 노하드면 서버 이미지 확인' -f $er.ntfs)) }
+    if ([int]$er.oom -gt 0) { [void]$warns.Add(('메모리 부족(가상 메모리) {0}번{1} - 페이지 파일 켜기(시스템이 관리), 램 16GB 이상, 메모리를 많이 쓰는 상주 프로그램 확인' -f $er.oom, $(if ($er.noPf) { ', 페이지 파일 없음' } else { '' }))) }
+    elseif ($er.noPf) { [void]$warns.Add('페이지 파일 없음 - 게임이 메모리 부족으로 꺼지기 쉽고 블루스크린 기록(덤프)도 안 남아요: 시스템이 관리하는 페이지 파일 켜기') }
+    if ($er.memDiag -eq 'fail') { [void]$warns.Add('윈도우 메모리 진단에서 오류 발견 - 램 교체·다시 꽂기, 하나씩 MemTest86, XMP 끄기') }
+    # 프로그램 오류 종료: 게임(실행 파일·게임 폴더)은 1번부터, 그 밖의 프로그램은 3번 이상
+    $mAdv = @{
+      gpu = '그래픽 드라이버 모듈 - 드라이버 DDU 재설치(모든 좌석 같은 판)·오버클럭 끄기'; dx = 'DirectX 모듈 - 같은 때 그래픽 드라이버 응답 중지가 있으면 그래픽 문제'
+      ovl = '화면 위에 뜨는 프로그램(스팀·디스코드 오버레이·RTSS·녹화) - 끄고 다시'; rt = 'VC++ 재배포 패키지(x64·x86) 다시 설치'
+      ac = '안티치트 모듈 - 게임 파일 검사, 보안·관리 프로그램 예외 등록(안티치트는 지우지 말기)'; io = '게임 파일을 못 읽음 - 노하드·게임 디스크·네트워크 확인'
+      hw = 'CPU·램 불안정 의심 - XMP·오버클럭 끄기, 메모리 검사'; mem = '메모리 손상 - 오버레이 끄기, 한 좌석만이면 메모리 검사'; ff = '게임·안티치트가 스스로 끔 - 게임 파일 검사·게임 로그 확인'
+    }
+    foreach ($c in @($er.crash)) {
+      $isG = (([string]$c.exe) -match $gameExeRx) -or [bool]$c.nx
+      if (-not $isG -and [int]$c.n -lt 3) { continue }
+      $ad = $mAdv[[string]$c.k]; if (-not $ad) { $ad = $(if ($isG) { '게임 파일 검사(복구) - 같은 오류가 여러 좌석이면 게임·드라이버 문제, 한 좌석만이면 부품(램·그래픽) 의심' } else { '그 프로그램을 업데이트하거나 지우기' }) }
+      [void]$warns.Add(('{0} 꺼짐 {1}번 (오류 모듈 {2}{3}) - {4}' -f $c.exe, $c.n, $(if ($c.mod) { $c.mod } else { '모름' }), $(if ($c.code) { ', ' + $c.code } else { '' }), $ad))
+    }
+    foreach ($h in @($er.hang)) { if (([string]$h.exe) -match $gameExeRx -and [int]$h.n -ge 2) { [void]$warns.Add(('{0} 응답 없음 {1}번 - 저장 장치(노하드면 서버)·메모리·백그라운드 프로그램 확인' -f $h.exe, $h.n)) } }
+    if (@($er.acSvc | Where-Object { $_ }).Count) { [void]$warns.Add(('안티치트 서비스 시작 실패: {0} - 게임·안티치트 다시 설치(복원 PC 는 마스터 이미지에서) 후 재부팅, 보안·관리 프로그램 예외 확인' -f (@($er.acSvc) -join ', '))) }
+    if ($er.testSign) { [void]$warns.Add('테스트 서명·디버그 부팅 켜짐 - 배그(배틀아이)·롤·발로란트(뱅가드) 안티치트가 막아요: 관리자 명령 프롬프트에서 bcdedit /set testsigning off · bcdedit /debug off 후 재부팅') }
+    # 라이엇 뱅가드 오류 코드(라이엇 클라이언트 로그)
+    $vanKo = @{ '9001' = 'TPM 2.0 꺼짐'; '9003' = '보안 부팅 꺼짐'; '9005' = 'VBS(TPM·UEFI) 필요'; '9002' = '익스플로잇 보호(CFG) 꺼짐'; '152' = '하드웨어 정지(라이엇 고객 지원)'; '138' = '가상 머신에서 실행'; '-81' = '연결'; '68' = '연결'; '84' = '연결'; '185' = '연결'; '6' = '연결'; '57' = '재부팅·다시 설치'; '0' = '재부팅·다시 설치'; '128' = '재부팅·다시 설치'; '-1' = '재부팅·다시 설치'; '9007' = '재부팅·다시 설치'; '1067' = 'TPM 2.0·연결' }
+    if (@($er.van | Where-Object { $_ }).Count) { [void]$warns.Add(('라이엇 클라이언트 기록에 뱅가드 오류 코드: {0} - 재부팅해도 계속되면 뱅가드·게임 다시 설치(복원 PC 는 마스터 이미지에서){1}' -f ((@($er.van) | ForEach-Object { $n = ([string]$_ -replace '^VAN ', ''); if ($vanKo.ContainsKey($n)) { '{0}({1})' -f $_, $vanKo[$n] } else { [string]$_ } }) -join ', '), $(if ($er.vgkBoot) { ', 같은 오류가 반복되면 C:\Windows\vgkbootstatus.dat 를 지우고 재부팅(라이엇 안내)' } else { '' }))) }
+    if ($er.ngsLeft) { [void]$warns.Add('넥슨 게임 보안 모듈(BlackCipher)이 게임 없이 남아 있음 - 다음 실행 때 NGS 오류(0xE1600301)가 나요: 작업 관리자에서 끄거나 재부팅') }
+    # 게임 로그·크래시 폴더
+    $gNm = @{ lol = '롤·롤토체스'; val = '발로란트'; pubg = '배그'; ow = '오버워치'; rbx = '로블록스' }
+    $kNm = [ordered]@{ gpu = '그래픽 장치 제거·응답 없음'; vram = '그래픽 메모리 부족'; oom = '메모리 부족'; crash = '치명적 오류'; hang = '멈춤'; net = '서버 연결 끊김' }
+    foreach ($g in @($er.games)) {
+      $parts = @(); foreach ($k in $kNm.Keys) { if ($g.k -and $g.k.$k) { $parts += ('{0} {1}번' -f $kNm[$k], $g.k.$k) } }
+      if ([int]$g.crash -gt 0) { $parts += ('크래시 기록 {0}개{1}' -f $g.crash, $(if ($g.last) { '(마지막 ' + $g.last + ')' } else { '' })) }
+      $real = @($parts | Where-Object { $_ -notmatch '^서버 연결 끊김' })
+      if (-not $real.Count -and -not ($g.k -and [int]$g.k.net -ge 3)) { continue }
+      $ad = $(if ($g.k -and ($g.k.gpu -or $g.k.vram)) { $kAdv.gpu + $(if ($g.k.vram) { ', 그래픽 옵션(텍스처) 낮추기' } else { '' }) } elseif ($g.k -and $g.k.oom) { '페이지 파일 켜기·램 확인' } elseif ($real.Count) { '게임 파일 검사(복구), 여러 좌석이 같으면 게임·드라이버 문제, 한 좌석만이면 부품 의심' } else { '매장 네트워크(공유기·방화벽)·통신사 확인' })
+      [void]$warns.Add(('{0} 기록: {1}{2} - {3}' -f $gNm[[string]$g.id], ($parts -join ', '), $(if (@($g.codes).Count) { ' (코드 ' + (@($g.codes) -join ', ') + ')' } else { '' }), $ad))
+    }
+    if ($er.werOff -or $er.dumpOff) { [void]$warns.Add(('오류 기록이 꺼져 있음({0}) - 게임 꺼짐·블루스크린 원인을 나중에 확인할 수 없어요: 켜 두기 권장' -f ((@($(if ($er.werOff) { '윈도우 오류 보고' }), $(if ($er.dumpOff) { '블루스크린 덤프' })) | Where-Object { $_ }) -join ', '))) }
+    $anyErr = $bsN -or [int]$er.off -or $tdrN -or ($wh -and ([int]$wh.fatal + [int]$wh.cpu + [int]$wh.mem)) -or [int]$er.disk -or [int]$er.iscsi
+    if ($er.from -and $anyErr) { [void]$oks.Add(('오류 기록은 ' + $er.from + '부터만 남아 있어요(재부팅하면 지워지는 PC) - 문제가 난 좌석은 재부팅하기 전에 점검')) }
+    if ($er.sysOk -and -not $anyErr) { [void]$oks.Add(('최근 {0}일 블루스크린·갑자기 꺼짐·그래픽 드라이버 응답 중지·하드웨어 오류 기록 없음{1}' -f $er.days, $(if ($er.from) { ' (기록은 ' + $er.from + '부터 - 재부팅으로 지워진 PC)' } else { '' }))) }
   }
 } catch {}
 $result.warns = [object[]]@($warns)

@@ -493,6 +493,7 @@ function devKv(nat, kv) {
   if (nat.audio && nat.audio.length) kv('· 오디오', nat.audio.map(esc).join(', '));
   if (nat.vgc || nat.hvci) kv('· 뱅가드 / 메모리 무결성', esc(nat.vgc || '-') + ' / ' + esc(nat.hvci || '-'));
   if (nat.gameMode || nat.hags) kv('· 게임 모드 / HAGS', esc(nat.gameMode || '-') + ' / ' + esc(nat.hags || '-'));
+  if (nat.errs) kv('· 오류 기록', esc(errSummary(nat.errs)));
   if (nat.topProcs && nat.topProcs.length) kv('· CPU 많이 쓰는 프로그램', nat.topProcs.slice(0, 5).map(function (t) { return esc(t.name) + ' ' + fmt(t.pct, 0) + '%'; }).join(', '));
 }
 function showMatch() {
@@ -520,6 +521,97 @@ function decodeNative(txt) {
   ['gpus', 'pings', 'tcp', 'disks'].forEach(function (k) { if (o[k] && !Array.isArray(o[k])) o[k] = [o[k]]; });
   return sanitizeNative(o);
 }
+// 오류 기록·게임 로그(점검 프로그램 10단계): 숫자·코드·종류만 남김(로그 글·사용자 이름은 원래 안 옴)
+var ERR_KINDS = ['gpu', 'hw', 'mem', 'drv', 'disk'], CRASH_KINDS = ['gpu', 'dx', 'ovl', 'rt', 'ac', 'io', 'hw', 'ff', 'mem'], ERR_GAME_IDS = ['lol', 'val', 'pubg', 'ow', 'rbx'], LOGK = ['gpu', 'vram', 'oom', 'crash', 'hang', 'net'];
+function sanitizeErrs(e) {
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return undefined;
+  var num = function (v) { var n = +v; return v == null || v === '' || !isFinite(n) ? 0 : Math.max(0, Math.min(1e6, Math.round(n))); };
+  var str = function (v, n) { return v == null || v === '' ? null : String(v).slice(0, n || 60); };
+  var tm = function (v) { return /^\d{2}-\d{2} \d{2}:\d{2}$/.test(v || '') ? v : null; };
+  var A = function (a, n) { return (Array.isArray(a) ? a : a == null ? [] : [a]).filter(function (x) { return x && typeof x === 'object'; }).slice(0, n); };
+  var S2 = function (a, n, rx) { return (Array.isArray(a) ? a : a == null ? [] : [a]).map(function (x) { return x == null ? '' : String(x); }).filter(function (x) { return rx.test(x); }).slice(0, n); };
+  var o = { days: num(e.days) || 14, sysOk: e.sysOk === true, appOk: e.appOk === true, from: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(e.from || '') ? e.from : null };
+  ['off', 'unexp', 'tdr', 'nv', 'amd', 'disk', 'ntfs', 'iscsi', 'oom', 'noDump', 'wer'].forEach(function (k) { o[k] = num(e[k]); });
+  var w = e.whea && typeof e.whea === 'object' ? e.whea : {}; o.whea = { fatal: num(w.fatal), cpu: num(w.cpu), pcie: num(w.pcie), mem: num(w.mem) };
+  o.memDiag = e.memDiag === 'fail' || e.memDiag === 'pass' ? e.memDiag : null;
+  ['werOff', 'dumpOff', 'noPf', 'testSign', 'ngsLeft', 'vgkBoot', 'err', 'gerr'].forEach(function (k) { o[k] = e[k] === true; });
+  o.bsod = A(e.bsod, 6).map(function (b) { return { c: /^0x[0-9a-f]{1,8}$/i.test(b.c || '') ? '0x' + String(b.c).slice(2).toUpperCase() : null, n: num(b.n), k: ERR_KINDS.indexOf(b.k) >= 0 ? b.k : '', nm: /^[A-Z0-9_]{1,40}$/.test(b.nm || '') ? b.nm : null }; }).filter(function (b) { return b.c && b.n; });
+  o.crash = A(e.crash, 8).map(function (c) { return { exe: str(c.exe), mod: str(c.mod), code: /^[0-9a-f]{1,8}$/i.test(c.code || '') ? String(c.code).toLowerCase() : null, k: CRASH_KINDS.indexOf(c.k) >= 0 ? c.k : '', n: num(c.n), last: tm(c.last), nx: str(c.nx, 20) }; }).filter(function (c) { return c.exe && c.n; });
+  o.hang = A(e.hang, 5).map(function (h) { return { exe: str(h.exe), n: num(h.n) }; }).filter(function (h) { return h.exe && h.n; });
+  o.lke = A(e.lke, 5).map(function (l) { return { c: /^[0-9a-f]{1,4}$/i.test(l.c || '') ? String(l.c).toLowerCase() : null, n: num(l.n) }; }).filter(function (l) { return l.c && l.n; });
+  o.acSvc = S2(e.acSvc, 6, /^[\w .-]{1,40}$/); o.van = S2(e.van, 6, /^VAN -?\d{1,5}$/);
+  if (e.dmp === 'admin') o.dmp = 'admin'; else if (e.dmp && typeof e.dmp === 'object') o.dmp = { n: num(e.dmp.n), last: tm(e.dmp.last), codes: S2(e.dmp.codes, 5, /^0x[0-9A-F]{1,8}$/i) };
+  o.games = A(e.games, 8).filter(function (g) { return ERR_GAME_IDS.indexOf(g.id) >= 0; }).map(function (g) { var k = {}, gk = g.k && typeof g.k === 'object' ? g.k : {}; LOGK.forEach(function (x) { if (num(gk[x])) k[x] = num(gk[x]); }); return { id: g.id, logs: num(g.logs), crash: num(g.crash), last: tm(g.last), k: k, codes: S2(g.codes, 8, /^[A-Za-z0-9]{1,20}$/) }; });
+  return o;
+}
+var ERR_GAME_NM = { lol: '롤·롤토체스', val: '발로란트', pubg: '배그', ow: '오버워치', rbx: '로블록스' };
+var ERR_LOGK_NM = { gpu: '그래픽 장치 제거·응답 없음', vram: '그래픽 메모리 부족', oom: '메모리 부족', crash: '치명적 오류', hang: '멈춤', net: '서버 연결 끊김' };
+var ERR_ADV = {
+  gpu: '그래픽 드라이버를 DDU로 지우고 다시 설치(모든 좌석 같은 버전)하고, 그래픽카드 오버클럭을 끄고, 온도·보조 전원 케이블·파워를 확인하세요.',
+  hw: 'BIOS 기본값(XMP·오버클럭 끄기)·BIOS 업데이트(인텔 13·14세대는 마이크로코드 업데이트), CPU 온도·쿨러·파워를 확인하세요.',
+  mem: 'XMP를 끄고 메모리 검사(윈도우 메모리 진단·MemTest86)를 하세요. 램을 하나씩 꽂아 보면 불량 램을 찾을 수 있어요.',
+  drv: '칩셋·랜·저장 장치 드라이버를 업데이트하고, 최근 설치한 관리·보안 프로그램을 확인하세요.',
+  disk: '저장 장치 상태(CrystalDiskInfo)와 케이블을 확인하세요. 노하드면 스위치·랜선·서버 디스크를 확인하세요.'
+};
+var CRASH_ADV = {
+  gpu: '그래픽 드라이버 모듈에서 꺼졌어요. ' + ERR_ADV.gpu, dx: 'DirectX 모듈에서 꺼졌어요. 같은 때 그래픽 드라이버 응답 중지가 있으면 그래픽 문제예요. ' + ERR_ADV.gpu,
+  ovl: '화면 위에 뜨는 프로그램(스팀·디스코드 오버레이, RTSS, 녹화 프로그램) 모듈에서 꺼졌어요. 그 오버레이를 끄고 다시 해 보세요.', rt: 'VC++ 재배포 패키지(x64·x86)를 다시 설치하세요.',
+  ac: '안티치트 모듈에서 꺼졌어요. 게임 파일 검사를 하고, 보안·관리 프로그램에 게임 폴더를 예외로 넣으세요(안티치트는 지우지 마세요).', io: '게임 파일을 못 읽어서 꺼졌어요. 노하드면 서버·스위치·랜선, 아니면 게임 디스크를 확인하세요.',
+  hw: 'CPU·램이 불안정할 때 나는 오류예요. XMP·오버클럭을 끄고 메모리 검사를 하세요.', mem: '메모리가 망가져 꺼졌어요. 오버레이를 끄고, 한 좌석만 그러면 메모리 검사를 하세요.', ff: '게임·안티치트가 스스로 끝냈어요. 게임 파일 검사를 하고 게임 로그를 확인하세요.'
+};
+var VAN_NM = { '9001': 'TPM 2.0 꺼짐', '9002': '익스플로잇 보호(CFG) 꺼짐', '9003': '보안 부팅 꺼짐', '9005': 'VBS 필요', '152': '하드웨어 정지 — 라이엇 고객 지원', '138': '가상 머신', '-81': '연결', '68': '연결', '84': '연결', '185': '연결', '6': '연결', '57': '재부팅·다시 설치', '0': '재부팅·다시 설치', '128': '재부팅·다시 설치', '-1': '재부팅·다시 설치', '9007': '재부팅·다시 설치', '1067': 'TPM 2.0·연결' };
+var ERR_GAME_EXE = /^(league of legends|leagueclient\w*|valorant(-win64-shipping)?|tslgame\w*|execpubg|overwatch|robloxplayerbeta|maplestory|fcz\w*|suddenattack\w*|lineage\w*|riotclient\w*|battle\.net|blackcipher\w*)\.(exe|aes)$/i;
+function crashGameName(exe) { var id = gameIdOf(exe); if (id === 'lol') return '롤·롤토체스'; var g = id && GAMES.filter(function (x) { return x.id === id; })[0]; return g ? g.short || g.name : null; }
+function errLkeGpu(er) { return (er.lke || []).reduce(function (s, l) { return s + (/^(141|117|1a1|1b8|193)$/.test(l.c) ? l.n : 0); }, 0); }
+// 오류 기록 → 손볼 곳(점검 프로그램 콘솔 요약과 같은 기준)
+function errProblems(er, add) {
+  if (!er) return;
+  var d = er.days || 14, from = er.from ? ' (기록은 ' + er.from + '부터)' : '';
+  var bsN = (er.bsod || []).reduce(function (s, b) { return s + b.n; }, 0);
+  if (bsN) { var top = er.bsod[0]; add('ebsod', 'bad', '블루스크린 ' + bsN + '번 (최근 ' + d + '일' + ': ' + er.bsod.slice(0, 3).map(function (b) { return b.c + (b.nm ? ' ' + b.nm : '') + ' ' + b.n + '번'; }).join(', ') + ')', ERR_ADV[top.k] || '정지 코드로 원인을 찾아보세요. 같은 코드가 여러 좌석에서 나오면 드라이버·이미지 문제, 한 좌석만이면 부품 문제예요.', '블루스크린 ' + bsN + '번'); }
+  else if (er.dmp && er.dmp.n) add('edmp', 'warn', '블루스크린 기록(덤프) ' + er.dmp.n + '개' + (er.dmp.codes.length ? ' (' + er.dmp.codes.join(', ') + ')' : ''), '정지 코드로 원인을 찾아보세요.', '블루스크린 덤프');
+  if (er.off) add('eoff', er.off >= 2 ? 'bad' : 'warn', '갑자기 꺼짐 ' + er.off + '번 (블루스크린 기록 없이)', '전원 버튼을 길게 눌러 끈 때도 여기에 잡혀요. 게임 중 꺼졌다면 파워(용량·노후)·멀티탭·과열, 오버클럭·XMP를 확인하세요.', '갑자기 꺼짐');
+  var tdr = er.tdr + errLkeGpu(er);
+  if (tdr) add('etdr', tdr >= 3 ? 'bad' : 'warn', '그래픽 드라이버 응답 중지 ' + tdr + '번 (화면 멈춤·게임 꺼짐)', ERR_ADV.gpu, '그래픽 드라이버 멈춤 ' + tdr + '번');
+  var wh = er.whea || {};
+  if (wh.fatal) add('ewhea', 'bad', '치명적 하드웨어 오류(WHEA) ' + wh.fatal + '번', ERR_ADV.hw, '하드웨어 오류');
+  if (wh.cpu) add('ewcpu', 'warn', 'CPU 하드웨어 오류(수정됨) ' + wh.cpu + '번', '오버클럭·언더볼트·XMP를 끄고, BIOS 업데이트, CPU 온도를 확인하세요. 계속 쌓이면 블루스크린(0x124)으로 이어질 수 있어요.', 'CPU 오류');
+  if (wh.mem) add('ewmem', 'warn', '메모리 하드웨어 오류(수정됨) ' + wh.mem + '번', ERR_ADV.mem, '메모리 오류');
+  if (wh.pcie >= 5) add('ewpci', 'info', 'PCIe 오류 ' + wh.pcie + '번', '그래픽카드·NVMe를 다시 꽂고, 라이저 케이블을 빼 보고, BIOS에서 슬롯 속도(Gen4·Gen3)를 고정하고, 칩셋 드라이버를 업데이트하세요.', 'PCIe 오류');
+  if (er.disk) add('edisk', 'bad', '저장 장치 오류 ' + er.disk + '번', ERR_ADV.disk, '저장 장치 오류');
+  if (er.iscsi) add('eiscsi', 'warn', '노하드 연결 오류 ' + er.iscsi + '번', '스위치 포트·랜선, 랜카드 절전 끄기, 사람이 많은 시간의 서버 디스크·네트워크 부하를 확인하세요.', '노하드 연결 오류');
+  if (er.ntfs) add('entfs', 'warn', '파일 시스템 오류 ' + er.ntfs + '번', '게임 디스크를 검사하세요(관리자 명령 프롬프트: chkdsk). 노하드면 서버 이미지를 확인하세요.', '파일 시스템 오류');
+  if (er.oom || er.noPf) add('eoom', 'warn', er.oom ? '메모리 부족(가상 메모리) ' + er.oom + '번' + (er.noPf ? ' · 페이지 파일 없음' : '') : '페이지 파일 없음', '페이지 파일을 켜세요(시스템 → 고급 → 성능 → 가상 메모리 → 시스템이 관리하는 크기). 페이지 파일이 없으면 메모리 부족으로 게임이 꺼지기 쉽고 블루스크린 기록도 안 남아요.', er.oom ? '메모리 부족' : '페이지 파일 없음');
+  if (er.memDiag === 'fail') add('emdiag', 'bad', '윈도우 메모리 진단에서 오류 발견', '램을 교체하거나 다시 꽂고, 하나씩 MemTest86으로 검사하세요. XMP도 꺼 보세요.', '메모리 진단 실패');
+  (er.crash || []).forEach(function (c, i) {
+    var gn = crashGameName(c.exe), isG = !!gn || ERR_GAME_EXE.test(c.exe) || !!c.nx;
+    if (!isG && c.n < 3) return;
+    add('ecrash' + i, isG ? (c.n >= 3 ? 'bad' : 'warn') : 'info', (gn ? gn + '(' + c.exe + ')' : c.exe) + ' 오류로 꺼짐 ' + c.n + '번 (오류 모듈 ' + (c.mod || '모름') + (c.code ? ', ' + c.code : '') + ')', CRASH_ADV[c.k] || (isG ? '게임 파일 검사(복구)를 하세요. 같은 오류가 여러 좌석이면 게임·드라이버 문제, 한 좌석만이면 부품(램·그래픽) 문제를 의심하세요.' : '그 프로그램을 업데이트하거나 지우세요.'), (gn || c.exe) + ' 꺼짐');
+  });
+  (er.hang || []).forEach(function (h, i) { if (ERR_GAME_EXE.test(h.exe) && h.n >= 2) add('ehang' + i, 'warn', (crashGameName(h.exe) || h.exe) + ' 응답 없음 ' + h.n + '번', '저장 장치(노하드면 서버)·메모리·백그라운드 프로그램을 확인하세요.', '게임 응답 없음'); });
+  if (er.acSvc.length) add('eac', 'bad', '안티치트 서비스 시작 실패: ' + er.acSvc.join(', '), '게임·안티치트를 다시 설치(복원 PC는 마스터 이미지에서)하고 재부팅하세요. 보안·관리 프로그램이 막는지도 확인하세요.', '안티치트 실패');
+  if (er.testSign) add('etsign', 'bad', '테스트 서명·디버그 부팅 켜짐 — 안티치트가 막아요', '관리자 명령 프롬프트에서 bcdedit /set testsigning off 와 bcdedit /debug off 를 실행하고 재부팅하세요. 배그(배틀아이)·롤·발로란트(뱅가드)가 이 상태에서는 실행되지 않아요.', '테스트 서명');
+  if (er.van.length) add('evan', 'warn', '뱅가드 오류 코드: ' + er.van.map(function (v) { var n = v.replace(/^VAN /, ''); return v + (ownKey(VAN_NM, n) ? '(' + VAN_NM[n] + ')' : ''); }).join(', '), '라이엇 클라이언트 기록에 남은 코드예요. 재부팅해도 계속되면 뱅가드·게임을 다시 설치(복원 PC는 마스터 이미지에서)하세요.' + (er.vgkBoot ? ' 같은 오류가 반복되면 C:\\Windows\\vgkbootstatus.dat 를 지우고 재부팅하세요(라이엇 안내).' : ''), '뱅가드 오류');
+  if (er.ngsLeft) add('engs', 'warn', '넥슨 게임 보안 모듈(BlackCipher)만 남아 있음', '게임은 꺼졌는데 보안 모듈이 남아 있으면 다음 실행 때 NGS 오류(0xE1600301)가 나요. 작업 관리자에서 끄거나 재부팅하세요.', 'NGS 남음');
+  (er.games || []).forEach(function (g) {
+    var parts = LOGK.filter(function (k) { return g.k[k]; }).map(function (k) { return ERR_LOGK_NM[k] + ' ' + g.k[k] + '번'; });
+    if (g.crash) parts.push('크래시 기록 ' + g.crash + '개' + (g.last ? '(마지막 ' + g.last + ')' : ''));
+    var real = parts.filter(function (x) { return !/^서버 연결 끊김/.test(x); });
+    if (!real.length && !(g.k.net >= 3)) return;
+    var fix = g.k.gpu || g.k.vram ? ERR_ADV.gpu + (g.k.vram ? ' 그래픽 옵션(텍스처)도 낮춰 보세요.' : '') : g.k.oom ? '페이지 파일을 켜고 램을 확인하세요.' : real.length ? '게임 파일 검사(복구)를 하세요. 여러 좌석이 같으면 게임·드라이버 문제, 한 좌석만이면 부품 문제를 의심하세요.' : '매장 네트워크(공유기·방화벽)·통신사를 확인하세요.';
+    add('elog-' + g.id, real.length ? 'warn' : 'info', ERR_GAME_NM[g.id] + ' 게임 기록: ' + parts.join(', ') + (g.codes.length ? ' (코드 ' + g.codes.join(', ') + ')' : ''), fix, ERR_GAME_NM[g.id] + ' 오류 기록');
+  });
+  if (er.werOff || er.dumpOff) add('ewoff', 'info', '오류 기록이 꺼져 있음 (' + [er.werOff ? '윈도우 오류 보고' : '', er.dumpOff ? '블루스크린 덤프' : ''].filter(Boolean).join(', ') + ')', '게임 꺼짐·블루스크린 원인을 나중에 확인할 수 없어요. 켜 두는 걸 권장해요.', '오류 기록 꺼짐');
+  if (!er.sysOk) add('eread', 'info', '윈도우 이벤트 로그를 읽지 못함', '이벤트 로그 서비스(Windows Event Log)가 꺼졌거나 손상됐을 수 있어요. 블루스크린·꺼짐 기록은 확인하지 못했어요.', '이벤트 로그 못 읽음');
+  else if (er.from) add('efrom', 'info', '오류 기록은 ' + er.from + '부터만 남아 있음', '재부팅하면 기록이 지워지는 PC(노하드·복원 프로그램)예요. 문제가 난 좌석은 재부팅하기 전에 점검 프로그램을 돌리세요.', '기록 짧음');
+}
+// 내 사양·좌석 보고서에 한 줄 요약
+function errSummary(er) {
+  if (!er) return null;
+  if (!er.sysOk) return '이벤트 로그를 못 읽음';
+  var bsN = (er.bsod || []).reduce(function (s, b) { return s + b.n; }, 0), wh = er.whea || {};
+  return '최근 ' + (er.days || 14) + '일' + (er.from ? '(' + er.from + '부터)' : '') + ': 블루스크린 ' + bsN + ' · 갑자기 꺼짐 ' + er.off + ' · 그래픽 드라이버 멈춤 ' + (er.tdr + errLkeGpu(er)) + ' · 하드웨어 오류 ' + ((wh.fatal || 0) + (wh.cpu || 0) + (wh.mem || 0)) + ' · 프로그램 오류 종료 ' + (er.crash || []).length + '가지';
+}
 // 숫자여야 하는 칸은 숫자로 바꿔 둠(이상한 코드가 화면에 HTML로 끼어들지 않게). 글자 칸은 화면에 넣을 때 esc() 처리.
 function sanitizeNative(o) {
   if (!o || typeof o !== 'object') return null;
@@ -544,8 +636,9 @@ function sanitizeNative(o) {
   o.pings = arr(o.pings).map(function (p) { return { name: str(p.name), host: str(p.host), isGateway: p.isGateway === true, sent: num(p.sent), recv: num(p.recv) || 0, loss: num(p.loss) || 0, avg: num(p.avg), med: num(p.med), min: num(p.min), max: num(p.max), jitter: num(p.jitter) }; });
   o.tcp = arr(o.tcp).map(function (t) { return { name: str(t.name), host: str(t.host), port: num(t.port), ok: t.ok === true, n: num(t.n) || 0, fail: num(t.fail) || 0, avg: num(t.avg), min: num(t.min) }; });
   // 배열은 길이를 제한(저장 공간 보호)
+  if ('errs' in o) { o.errs = sanitizeErrs(o.errs); if (!o.errs) delete o.errs; }
   [['pings', 20], ['tcp', 20], ['disks', 20], ['gpus', 8], ['physDisks', 12], ['displays', 6]].forEach(function (x) { o[x[0]] = (Array.isArray(o[x[0]]) ? o[x[0]] : []).slice(0, x[1]); });
-  var KEEP = ['v', 'seat', 'computer', 'time', 'cpu', 'board', 'cores', 'threads', 'cpuMHz', 'cpuLoad', 'gpus', 'gpuLive', 'hz', 'monitorMaxHz', 'displays', 'monitors', 'ramGB', 'ramSpeed', 'ramSticks', 'ramRated', 'ramRatedSrc', 'ramXmpOff', 'ramXmpLocked', 'monitorOnIgpu', 'memUsedPct', 'os', 'osBuild', 'osName', 'uptimeH', 'power', 'secureBoot', 'tpm', 'disks', 'diskTypes', 'physDisks', 'diskless', 'disklessWhy', 'sysFreePct', 'lowDisk', 'adapter', 'pings', 'tcp', 'hvci', 'vgc', 'vgk', 'wuService', 'rebootPending', 'gameMode', 'hags', 'mouseAccel', 'mouseSens', 'mice', 'keyboards', 'audio', 'topProcs', 'warns'];
+  var KEEP = ['v', 'seat', 'computer', 'time', 'cpu', 'board', 'cores', 'threads', 'cpuMHz', 'cpuLoad', 'gpus', 'gpuLive', 'hz', 'monitorMaxHz', 'displays', 'monitors', 'ramGB', 'ramSpeed', 'ramSticks', 'ramRated', 'ramRatedSrc', 'ramXmpOff', 'ramXmpLocked', 'monitorOnIgpu', 'memUsedPct', 'os', 'osBuild', 'osName', 'uptimeH', 'power', 'secureBoot', 'tpm', 'disks', 'diskTypes', 'physDisks', 'diskless', 'disklessWhy', 'sysFreePct', 'lowDisk', 'adapter', 'pings', 'tcp', 'hvci', 'vgc', 'vgk', 'wuService', 'rebootPending', 'gameMode', 'hags', 'mouseAccel', 'mouseSens', 'mice', 'keyboards', 'audio', 'topProcs', 'errs', 'warns'];
   var out = {}; KEEP.forEach(function (k) { if (o[k] !== undefined) out[k] = o[k]; });
   return out;
 }
@@ -1192,6 +1285,7 @@ function problems(st) {
   if (nat.diskless) add('dl', 'info', '노하드(디스크리스) 환경' + (nat.disklessWhy ? ': ' + nat.disklessWhy : ''), '재부팅하면 좌석의 기록이 지워져요. 결과는 공유 폴더(-Share)로 모으세요. 설정 변경(전원·주사율 등)은 서버 이미지에 해야 유지돼요.', '노하드');
   (nat.physDisks || []).forEach(function (d) { if (d.health && !/^(healthy|ok|unknown|정상)$/i.test(String(d.health).trim())) add('diskh', 'bad', '디스크 상태 이상: ' + (d.name || '') + ' (' + d.health + ')', '곧 고장 날 수 있어요. 데이터를 백업하고 교체를 준비하세요.', '디스크 이상'); });
   if (nat.mouseAccel) add('accel', 'info', '포인터 정확도 향상(마우스 가속) 켜짐', '제어판 → 마우스 → 포인터 옵션 → "포인터 정확도 향상" 끄기 (FPS 게임 조준이 일정해져요).', '마우스 가속');
+  errProblems(nat.errs, add);
   // 사양 부족 게임
   var fails = GAMES.filter(function (g) { return judge(g, sp, st.opt || S.opt).level === 'fail'; }).map(function (g) { return g.short || g.name; });
   if (fails.length) add('spec', 'warn', '사양 부족: ' + fails.join(', '), '게임 판정의 "부족" 부품(그래픽/CPU/RAM)부터 업그레이드하세요.', '사양 부족 ' + fails.length + '개');

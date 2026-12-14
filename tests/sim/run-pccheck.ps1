@@ -117,6 +117,7 @@ $global:pcsimCim = @{
   'Win32_SoundDevice' = @([pscustomobject]@{ Name = 'Realtek(R) Audio' }, [pscustomobject]@{ Name = 'NVIDIA High Definition Audio' })
   'Win32_NetworkAdapterConfiguration' = @([pscustomobject]@{ Index = 7; InterfaceIndex = 12; IPEnabled = $true; DefaultIPGateway = @('127.0.0.1') })
   'Win32_NetworkAdapter' = @([pscustomobject]$nic)
+  'Win32_PageFileUsage' = @($(if ($S -ne 'diskless') { [pscustomobject]@{ Name = 'C:\pagefile.sys'; AllocatedBaseSize = 16384 } }))
 }
 $global:pcsimCFree = $cFree
 $global:pcsimPerf = $perf; $global:pcsimPerfN = 0
@@ -152,10 +153,11 @@ foreach ($gk in $gpuKeys) { $global:pcsimReg[($gpuKey + '\' + $gk[0])] = [pscust
 if ($gpuPnp) { $global:pcsimReg[('HKLM:\SYSTEM\CurrentControlSet\Enum\' + $gpuPnp)] = [pscustomobject]@{ Driver = '{4d36e968-e325-11ce-bfc1-08002be10318}\0000' } }
 $global:pcsimGpuSubs = @($gpuKeys | ForEach-Object { $gpuKey + '\' + $_[0] })
 if ($null -ne $reg.secureBoot) { $global:pcsimReg['HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State'] = [pscustomobject]@{ UEFISecureBootEnabled = $reg.secureBoot } }
+if ($S -eq 'basic') { $global:pcsimReg['HKLM:\SYSTEM\CurrentControlSet\Control'] = [pscustomobject]@{ SystemStartOptions = ' NOEXECUTE=OPTIN  TESTSIGNING' } }
 $global:pcsimKeys = @{ 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired' = $reg.reboot }
 $global:pcsimGpuKey = $gpuKey
 function Get-ChildItem {
-  [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$Filter, [string]$LiteralPath, [switch]$Recurse)
+  [CmdletBinding()] param([Parameter(Position = 0)][string]$Path, [string]$Filter, [string]$LiteralPath, [switch]$Recurse, [switch]$File, [switch]$Directory)
   if ($Path -like 'HKLM:*') { if ($Path -eq $global:pcsimGpuKey) { foreach ($sk in $global:pcsimGpuSubs) { [pscustomobject]@{ PSPath = $sk } } }; return }
   Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters
 }
@@ -175,6 +177,79 @@ function Get-Service {
   [CmdletBinding()] param([Parameter(Position = 0)][string]$Name)
   if ($Name -eq 'vgc') { return [pscustomobject]@{ Name = 'vgc'; Status = 'Running'; StartType = 'Manual' } }
   if ($Name -eq 'wuauserv') { return [pscustomobject]@{ Name = 'wuauserv'; Status = 'Stopped'; StartType = 'Disabled' } }
+}
+# ---------- 오류 기록·게임 로그(10단계) ----------
+# 이벤트 로그: 원본·번호·수준·시각·값(Properties)·EventData(ToXml). basic 블루스크린 0x116·그래픽 멈춤·배그 그래픽 드라이버 꺼짐·배틀아이 서비스 실패,
+#  diskless 노하드 연결 오류·FC 온라인 파일 못 읽음·기록은 2시간 전부터(재부팅으로 지워짐), amd 이벤트 로그 못 읽음, 그 밖은 기록 없음
+$env:LOCALAPPDATA = Join-Path $work 'la'; $env:ProgramData = Join-Path $work 'pd'; $env:APPDATA = Join-Path $work 'ad'; $env:USERPROFILE = Join-Path $work 'home'
+function global:SimEv($prov, [int]$id, [int]$lv, [double]$hAgo, [object[]]$props, $named) {
+  $e = [pscustomobject]@{ ProviderName = $prov; Id = $id; Level = $lv; TimeCreated = (Get-Date).AddHours(-$hAgo); Properties = @($props | ForEach-Object { [pscustomobject]@{ Value = $_ } }) }
+  $x = '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><EventData>' + ((@($(if ($named) { $named.Keys | ForEach-Object { '<Data Name="' + $_ + '">' + [Security.SecurityElement]::Escape([string]$named[$_]) + '</Data>' } } else { $props | ForEach-Object { '<Data>' + [Security.SecurityElement]::Escape([string]$_) + '</Data>' } }))) -join '') + '</EventData></Event>'
+  $e | Add-Member -MemberType ScriptMethod -Name ToXml -Value ([scriptblock]::Create("'" + $x.Replace("'", "''") + "'")) -PassThru
+}
+$global:pcsimEv = @{ System = @(); Application = @() }; $global:pcsimEvOldH = 24 * 40; $global:pcsimEvFail = $false
+if ($S -eq 'basic') {
+  $global:pcsimEv.System = @(
+    (SimEv 'Microsoft-Windows-Kernel-Power' 41 1 5 @(278, 0, 0, 0, 0) ([ordered]@{ BugcheckCode = '278'; BugcheckParameter1 = '0xffffd1' })),
+    (SimEv 'Microsoft-Windows-Kernel-Power' 41 1 50 @(278, 0, 0, 0, 0) ([ordered]@{ BugcheckCode = '278'; BugcheckParameter1 = '0xffffd1' })),
+    (SimEv 'Microsoft-Windows-Kernel-Power' 41 1 80 @(0) ([ordered]@{ BugcheckCode = '0'; BugcheckParameter1 = '0x0' })),
+    (SimEv 'Microsoft-Windows-WER-SystemErrorReporting' 1001 2 5 @('0x00000116 (0xffffd10c, 0xfffff806, 0x00000000, 0x0000000d)', 'C:\Windows\Minidump\121424-1.dmp', '1') $null),
+    (SimEv 'EventLog' 6008 2 80 @('오후 3:01:02', '2026-12-10') $null),
+    (SimEv 'Display' 4101 3 6 @('nvlddmkm', '') $null), (SimEv 'Display' 4101 3 30 @('nvlddmkm', '') $null),
+    (SimEv 'nvlddmkm' 153 2 6 @('\Device\Video3', '') $null),
+    (SimEv 'Microsoft-Windows-WHEA-Logger' 19 3 20 @(1) $null),
+    (SimEv 'Service Control Manager' 7000 2 10 @('BEService', '%%1275') $null),
+    (SimEv 'Microsoft-Windows-Kernel-General' 1 4 3 @() $null))
+  $global:pcsimEv.Application = @(
+    (SimEv 'Application Error' 1000 2 6 @('TslGame.exe', '1.0.0.1', '6700', 'nvwgf2umx.dll', '32.0.15.6603', '6700', 'c0000005', '0000000000a1b2c3', '1f2c', '01db', 'C:\Program Files (x86)\Steam\steamapps\common\PUBG\TslGame\Binaries\Win64\TslGame.exe', 'C:\WINDOWS\System32\DriverStore\FileRepository\nv_dispi.inf_amd64\nvwgf2umx.dll', 'abcd') $null),
+    (SimEv 'Application Error' 1000 2 30 @('TslGame.exe', '1.0.0.1', '6700', 'nvwgf2umx.dll', '32.0.15.6603', '6700', 'c0000005', '0000000000a1b2c4', '1f2c', '01db', 'C:\Program Files (x86)\Steam\steamapps\common\PUBG\TslGame\Binaries\Win64\TslGame.exe', 'C:\WINDOWS\System32\nvwgf2umx.dll', 'abcd') $null),
+    (SimEv 'Application Error' 1000 2 40 @('notepad.exe', '10.0', '0', 'ntdll.dll', '10.0', '0', 'c0000374', '0', '0', '0', 'C:\Windows\notepad.exe', 'C:\Windows\SYSTEM32\ntdll.dll', 'x') $null),
+    (SimEv 'Windows Error Reporting' 1001 4 6 @('0', '5', 'LiveKernelEvent', '사용할 수 없음', '0', '141', 'ffffd10c', '0') $null))
+}
+if ($S -eq 'diskless') {
+  $global:pcsimEvOldH = 2
+  $global:pcsimEv.System = @((SimEv 'iScsiPrt' 20 2 1 @() $null), (SimEv 'iScsiPrt' 20 2 1.2 @() $null), (SimEv 'iScsiPrt' 9 2 1.5 @() $null))
+  $global:pcsimEv.Application = @((SimEv 'Application Error' 1000 2 1 @('fczf.exe', '1.0', '0', 'fczf.exe', '1.0', '0', 'c0000006', '0', '0', '0', 'C:\Nexon\FC Online\fczf.exe', 'C:\Nexon\FC Online\fczf.exe', 'x') $null))
+}
+if ($S -eq 'amd') { $global:pcsimEvFail = $true }
+function Get-WinEvent {
+  [CmdletBinding()] param([string]$LogName, [string]$FilterXPath, [int64]$MaxEvents, [switch]$Oldest)
+  if ($global:pcsimEvFail) { $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('sim: log not readable'), 'LogUnavailable', 'ReadError', $LogName)) }
+  if ($Oldest) { return [pscustomobject]@{ TimeCreated = (Get-Date).AddHours(-$global:pcsimEvOldH) } }
+  $l = @($global:pcsimEv[$LogName])
+  if ($FilterXPath) { $ps = @([regex]::Matches($FilterXPath, "Provider\[@Name='([^']+)'\]") | ForEach-Object { $_.Groups[1].Value }); $l = @($l | Where-Object { $ps -contains $_.ProviderName }) }
+  if (-not $l.Count) { $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('sim: no events'), 'NoMatchingEventsFound', 'ObjectNotFound', $LogName)) }
+  $l | Sort-Object TimeCreated -Descending
+}
+# 게임 로그·크래시 폴더·덤프(헤더만 맞춘 작은 파일)
+function global:SimFile([string]$p, $content, [switch]$Utf16) {
+  New-Item -ItemType Directory -Path (Split-Path $p) -Force | Out-Null
+  if ($content -is [byte[]]) { [IO.File]::WriteAllBytes($p, $content) } elseif ($Utf16) { [IO.File]::WriteAllText($p, [string]$content, [Text.Encoding]::Unicode) } else { [IO.File]::WriteAllText($p, [string]$content) }
+}
+function global:SimMdmp([uint32]$code) { $b = New-Object byte[] 64; [Text.Encoding]::ASCII.GetBytes('MDMP').CopyTo($b, 0); [BitConverter]::GetBytes([uint32]1).CopyTo($b, 8); [BitConverter]::GetBytes([uint32]32).CopyTo($b, 12); [BitConverter]::GetBytes([uint32]6).CopyTo($b, 32); [BitConverter]::GetBytes([uint32]48).CopyTo($b, 40); [BitConverter]::GetBytes($code).CopyTo($b, 56); return , $b }
+function global:SimKdmp([uint32]$code) { $b = New-Object byte[] 128; [Text.Encoding]::ASCII.GetBytes('PAGEDU64').CopyTo($b, 0); [BitConverter]::GetBytes($code).CopyTo($b, 0x38); return , $b }
+$la = $env:LOCALAPPDATA; $pdd = $env:ProgramData
+if ($S -eq 'basic') {
+  # 롤: 라이엇 설치 기록 → 경기 로그(문제 없음) · 라이엇 클라이언트 로그에 VAN 57 · 발로란트 로그에 그래픽 장치 제거
+  $lol = Join-Path $work 'lol'
+  SimFile (Join-Path $pdd 'Riot Games/Metadata/league_of_legends.live/league_of_legends.live.product_settings.yaml') ("product_install_full_path: `"" + $lol + "`"`nproduct_install_root: `"/x`"`n")
+  SimFile (Join-Path $lol 'Logs/GameLogs/2026-12-13T20-00-00/2026-12-13T20-00-00_r3dlog.txt') "000.001| ALWAYS| Game started`n001.200| ALWAYS| Game exited normally`n"
+  SimFile (Join-Path $la 'Riot Games/Riot Client/Logs/Riot Client Logs/2026-12-13_Riot Client.log') "000 | Vanguard init`n001 | Error: VAN 57 restart required`n002 | VAN:57`n"
+  SimFile (Join-Path $la 'VALORANT/Saved/Logs/ShooterGame.log') "[2026.12.13-20.00.00:000][  0]LogInit: Build`n[2026.12.13-20.30.00:000][  0]LogD3D12RHI: Error: GPU crashed or D3D device removed.`nDXGI_ERROR_DEVICE_REMOVED`n"
+  # 배그: 크래시 폴더(그래픽 크래시 + 덤프 예외 코드 c0000005) 1개
+  $cd = Join-Path $la 'TslGame/Saved/Crashes/UECC-Windows-0A1B2C3D'
+  SimFile (Join-Path $cd 'CrashContext.runtime-xml') "<?xml version=`"1.0`"?><FGenericCrashContext><RuntimeProperties><CrashType>GPUCrash</CrashType><ErrorMessage>Unhandled Exception: EXCEPTION_ACCESS_VIOLATION reading address 0x0</ErrorMessage></RuntimeProperties></FGenericCrashContext>" -Utf16
+  SimFile (Join-Path $cd 'UEMinidump.dmp') (SimMdmp 3221225477)
+  SimFile (Join-Path $la 'TslGame/Saved/Logs/TslGame.log') "[2026.12.13-20.00.00:000][  0]LogInit: ok`n"
+  # 오버워치(문서 = OneDrive\Documents) 오류 보고 1개
+  SimFile (Join-Path $work 'home/OneDrive/Documents/Overwatch/Logs/Errors/Error_2026-12-13.txt') "Overwatch error report`nBLZOWCLI00000001`nrendering device has been lost`n"
+  # 커널 덤프(블루스크린 0x116) · WER 보고(UTF-16) 1개
+  SimFile (Join-Path $work 'win/Minidump/121424-1.dmp') (SimKdmp 0x116)
+  SimFile (Join-Path $pdd 'Microsoft/Windows/WER/ReportArchive/AppCrash_TslGame.exe_abc/Report.wer') "Version=1`r`nEventType=APPCRASH`r`nSig[0].Name=응용 프로그램 이름`r`nSig[0].Value=TslGame.exe`r`nSig[3].Value=nvwgf2umx.dll`r`nSig[6].Value=c0000005`r`n" -Utf16
+}
+if ($S -eq 'good') {
+  # 로블록스 로그(오류 없음) - 기록은 있지만 경고 없음
+  SimFile (Join-Path $la 'Roblox/logs/0.600.0_20261213T200000Z_Player_ABCDE_last.log') "2026-12-13T20:00:00Z,0.1,flog,Info: Game joined`n"
 }
 $global:pcsimPlan = $plan
 function powercfg { $global:pcsimPlan }

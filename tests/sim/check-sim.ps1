@@ -178,12 +178,24 @@ foreach ($r in $runs) {
         Expect ($tp[0].name -eq 'xmrig' -and (Between $tp[0].pct 30 41) -and -not @($tp | Where-Object { $_.name -in @('pwsh', 'Idle', '_Total', 'notepad', 'svchost') }).Count) ('CPU 많이 쓰는 프로그램: 2초 사이 차이, 자기 자신·Idle·PID 재사용 빼기 (실제 {0})' -f (($tp | ForEach-Object { '{0} {1}%' -f $_.name, $_.pct }) -join ', '))
         $mm = @($tp | Where-Object { $_.name -eq 'MsMpEng' })[0]; $ch = @($tp | Where-Object { $_.name -eq 'chrome' })[0]
         Expect ((Between $mm.pct 5.9 6.1) -and (Between $ch.pct 1.9 2.1)) ('성능 카운터로: 서비스(MsMpEng 6%)도 보이고 같은 이름(chrome·chrome#1)은 합침 (실제 MsMpEng {0}%, chrome {1}%)' -f $mm.pct, $ch.pct)
-        foreach ($pat in @('60Hz로 설정됨', '고성능으로', 'XMP', '재부팅 대기', '여유 공간', '드라이버가 오래됨', 'PL1', '포인터 정밀도', 'CPU를 많이 씀: xmrig')) { W1 $pat }
-        Expect ($ws.Count -eq 9) ('손볼 곳은 위 9개뿐 (실제 {0}개: {1})' -f $ws.Count, ($ws -join ' / '))
+        foreach ($pat in @('60Hz로 설정됨', '고성능으로', 'XMP/EXPO 켜기', '재부팅 대기', '여유 공간', '드라이버가 오래됨', 'PL1', '포인터 정밀도', 'CPU를 많이 씀: xmrig')) { W1 $pat }
+        # 오류 기록·게임 로그(10단계): 블루스크린 0x116(꺼짐 기록·보고 두 곳 → 2번), 전원 꺼짐, 그래픽 멈춤(4101 2번 + 라이브 커널 141), CPU 수정 오류, 배그 그래픽 드라이버 모듈 꺼짐(이벤트 2번·WER 1개 → 2번), 메모장은 1번이라 빠짐
+        $e = $j.errs
+        Expect ($e.sysOk -and $e.appOk -and $e.bsod[0].c -eq '0x116' -and $e.bsod[0].n -eq 2 -and $e.bsod[0].k -eq 'gpu' -and $e.off -eq 1 -and $e.tdr -eq 2 -and $e.whea.cpu -eq 1) ('이벤트 로그: 블루스크린·꺼짐·TDR·WHEA (실제 {0})' -f ($e | ConvertTo-Json -Compress -Depth 4).Substring(0, 200))
+        Expect ($e.crash[0].exe -eq 'TslGame.exe' -and $e.crash[0].mod -eq 'nvwgf2umx.dll' -and $e.crash[0].k -eq 'gpu' -and $e.crash[0].n -eq 2 -and $e.crash[0].nx -eq 'Steam' -and $e.wer -eq 1) '오류 종료: 게임 먼저·오류 모듈 종류·WER 보고와 합침'
+        Expect ($e.dmp.n -eq 1 -and @($e.dmp.codes) -contains '0x116' -and $e.testSign -and @($e.acSvc) -contains 'BEService' -and @($e.van) -contains 'VAN 57' -and @($e.van).Count -eq 1) '덤프 헤더 정지 코드·테스트 서명·안티치트 서비스·VAN 코드(같은 코드 한 번)'
+        $gm = @{}; foreach ($g in @($e.games)) { $gm[$g.id] = $g }
+        Expect ($gm.lol.logs -eq 1 -and -not @($gm.lol.k.PSObject.Properties).Count -and $gm.val.k.gpu -eq 1 -and $gm.pubg.crash -eq 1 -and $gm.pubg.k.gpu -eq 1 -and @($gm.pubg.codes) -contains 'c0000005' -and $gm.ow.crash -eq 1 -and @($gm.ow.codes) -contains 'BLZOWCLI00000001') ('게임 로그: 롤 경기 로그·발로란트 장치 제거·배그 크래시 폴더(GPUCrash·덤프 예외 코드)·오버워치 오류 보고 (실제 {0})' -f (@($e.games) | ConvertTo-Json -Compress -Depth 4))
+        Expect (-not ($x.console -match 'Riot Client\\Data|RiotGamesPrivateSettings')) '라이엇 개인 설정 폴더는 안 읽음'
+        foreach ($pat in @('블루스크린 2번 .*0x116 VIDEO_TDR_FAILURE.*DDU', '갑자기 꺼짐 1번', '그래픽 드라이버 응답 중지 3번', 'CPU 하드웨어 오류', 'TslGame\.exe 꺼짐 2번 \(오류 모듈 nvwgf2umx\.dll, c0000005\)', '안티치트 서비스 시작 실패: BEService', '테스트 서명', 'VAN 57\(재부팅', '발로란트 기록: 그래픽 장치 제거', '배그 기록: .*크래시 기록 1개.*c0000005', '오버워치 기록: .*BLZOWCLI00000001')) { W1 $pat }
+        W0 'notepad'; W0 '롤·롤토체스 기록'
+        Expect ($ws.Count -eq 20) ('손볼 곳은 위 20개뿐 (실제 {0}개: {1})' -f $ws.Count, ($ws -join ' / '))
         Expect ($j.ramRatedSrc -eq 'pn') 'XMP 정격은 제품 번호(F4-3200)에서'
         foreach ($pat in @('보안 부팅 켜짐 · TPM 2\.0', '외부 핑 \d+ms', '유선 랜 1000Mbps')) { OkLine $pat }
       }
       'pc-good' {
+        Expect ($j.errs.sysOk -and @($j.errs.games).Count -eq 1 -and $j.errs.games[0].id -eq 'rbx' -and $j.errs.games[0].logs -eq 1) '오류 기록 없음·로블록스 로그만(문제 없음)'
+        OkLine '최근 14일 블루스크린·갑자기 꺼짐·그래픽 드라이버 응답 중지·하드웨어 오류 기록 없음(\r|\n)'
         Expect ($ws.Count -eq 0 -and $x.console -match '특별히 손볼 곳이 없어요') ('손볼 곳 없음 (실제 {0})' -f ($ws -join ' / '))
         Expect ($j.ramXmpOff -eq $false -and $j.ramSpeed -eq 6000 -and $j.power -eq '고성능') 'XMP 켜짐·고성능(영문 윈도우 이름도)'
         Expect (@($j.topProcs)[0].name -eq 'chrome') ('성능 카운터를 못 쓰면 Get-Process 로 (실제 {0})' -f @($j.topProcs)[0].name)
@@ -195,6 +207,9 @@ foreach ($r in $runs) {
         W1 '메인보드\(내장 그래픽\) 단자'; W0 '60Hz로 설정됨'
         W1 '보안 부팅 꺼짐 .*UEFI'; W1 'TPM 2\.0 없음'
         OkLine '외부 핑은 모두 막힘 - 게임사 서버 접속은 정상'
+        Expect ($j.errs.from -match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$' -and $j.errs.noPf -eq $true -and $j.errs.iscsi -eq 3) ('기록 범위(재부팅으로 지워짐)·페이지 파일 없음·노하드 연결 오류 (실제 {0} {1} {2})' -f $j.errs.from, $j.errs.noPf, $j.errs.iscsi)
+        W1 '노하드 연결 오류 3번'; W1 '^페이지 파일 없음'; W1 'fczf\.exe 꺼짐 1번 \(오류 모듈 fczf\.exe, c0000006\) - 게임 파일을 못 읽음'
+        OkLine '오류 기록은 .*부터만 남아 있어요'
       }
       'pc-amd' {
         Expect ($null -eq $j.gpuLive -and $j.gpus[0].name -eq 'AMD Radeon RX 7600') 'AMD: nvidia-smi 없음'
@@ -205,6 +220,7 @@ foreach ($r in $runs) {
         W0 'XMP'; OkLine '램은 5600까지 지원'
         W1 '윈도우 빌드 18363'; W0 '보안 부팅|TPM'
         W1 '외부 인터넷 응답 없음'; W1 '랜 연결 속도 100Mbps'
+        Expect ($j.errs.sysOk -eq $false -and $x.console -match '윈도우 이벤트 로그를 못 읽었어요' -and -not ($x.console -match '○ 최근 14일 블루스크린')) '이벤트 로그를 못 읽으면 기록 없음(정상)이라고 하지 않음'
       }
       'pc-laptop' {
         Expect ($j.monitorOnIgpu -eq $false -and $j.displays[0].internal -eq $true) '노트북 내장 화면: 내장 그래픽 연결이 정상(경고 없음)'

@@ -2,6 +2,18 @@
 
 반복 작업이 바퀴마다 한 일과 남은 일을 적는 곳이에요. 최신이 위.
 
+## 오류 기록·게임 로그 확인 - PC 점검 10단계 (2026-12-14)
+- 윈도우·게임 개발자가 오류를 분석하는 방법을 조사(워크플로: 조사 4 + 반박 검증 4)해서 PC 점검에 10단계로 넣음. 이미 남은 기록만 읽음(관리자 권한 없이).
+- 이벤트 로그는 원본·번호·값(Properties·EventData)으로만 판단(한글 윈도우 메시지 글은 번역돼 있어 안 씀): Kernel-Power 41(BugcheckCode 0 = 블루스크린 없는 꺼짐),
+  WER 1001 정지 코드, Display 4101·LiveKernelEvent 141 등(그래픽 멈춤), WHEA 18·46·19·17·47, disk·stor*·Ntfs·iScsiPrt, 메모리 부족 2004, 메모리 진단, SCM 안티치트 서비스.
+- Application Error 1000 의 오류 모듈·예외 코드로 원인 종류(gpu·dx·ovl·rt·ac·io·hw·mem·ff), WER Report.wer(UTF-16) 합침, 덤프는 머리만(PAGEDU64 0x38, MDMP 예외 스트림).
+- 게임: 롤 r3dlog(설치 위치는 Metadata product_settings.yaml), 라이엇 클라이언트 로그 VAN 코드(Data 폴더는 로그인 정보라 안 읽음), 발로란트·배그 Saved\Logs·Saved\Crashes
+  (CrashContext.runtime-xml 의 CrashType), 오버워치 Logs\Errors(BLZOWCLI), 로블록스 Player 로그(Error Code), 넥슨 BlackCipher 만 남음, vgkbootstatus.dat.
+- 넥슨·NC 게임(FC 온라인·서든·메이플·리니지)은 공개된 로그 위치를 확인 못 해 윈도우 오류 종료 기록(실행 파일·경로)으로 봄.
+- 노하드·복원 PC 는 시스템 로그의 가장 오래된 기록이 14일보다 늦으면 from 으로 기록 범위를 알림. 이벤트 로그를 못 읽으면 '기록 없음'이라고 하지 않음.
+- 웹 앱: sanitizeErrs(숫자·코드·종류만), errProblems(콘솔과 같은 기준), 내 사양에 '오류 기록' 한 줄. 진행 창 [n/10].
+- 테스트: 모의 실행에 가짜 Get-WinEvent·게임 로그·크래시 폴더·덤프·WER 보고, pc-basic/good/diskless/amd 기대값, smoke 의 웹 판정.
+
 ## 맨 앞 창 감시 - 재검증 2차 반영 (2026-12-14)
 - 재검증 반영본을 다시 반박 검증해서 확인된 것을 고침.
 - 측정 중 오류 알림이 콘솔에만 나와 기본(GUI)에서는 안 보였음(20초 아래면 창만 닫히고 끝) → 알림 창(bat 콘솔이면 Enter 기다림), 잰 것이 없으면
