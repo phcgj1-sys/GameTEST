@@ -5,9 +5,10 @@ param([int]$Seconds = 20, [string[]]$Only = @(), [string]$CodesOut = '')
 $ErrorActionPreference = 'Stop'
 if (-not ($IsLinux -or $IsMacOS)) { 'skip 모의 실행(리눅스·맥 pwsh 전용)'; exit 0 }
 if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) { 'skip 모의 실행(python3 없음)'; exit 0 }
-# -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 이 안 되는 PC 의 경로. 두 계산이 똑같은지는 check-pmcalc.ps1 이 같은 CSV 로 봄)
+# -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 이 안 되는 PC 의 경로. 두 계산이 똑같은지는 check-pmcalc.ps1 이 같은 CSV 로 봄 -
+#  away·awaybg 는 게임 창을 내려 둔 때 빼기를 PowerShell 계산으로 부르는 곳까지 끝까지 돌려 봄)
 # pmcalc: C#·PowerShell 계산 비교(check-pmcalc.ps1)
-$all = @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'nogame', 'untilstop', 'gameexit', 'freezelog', 'frzmany', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'dup', 'basic-ps', 'pause-ps', 'longfreeze-ps', 'pmcalc', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd', 'pc-laptop')
+$all = @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'awaybg', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'nogame', 'untilstop', 'untilquick', 'gameexit', 'freezelog', 'frzmany', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'dup', 'basic-ps', 'pause-ps', 'longfreeze-ps', 'away-ps', 'awaybg-ps', 'pmcalc', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd', 'pc-laptop')
 # -File 로 부르면 'basic,pause' 가 한 문자열로 와서 쉼표로 나눔. 모르는 이름은 알려 줌(조용히 건너뛰지 않게)
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $bad = @($Only | Where-Object { $all -notcontains $_ }); if ($bad.Count) { Write-Output ('  FAIL 모르는 시나리오: ' + ($bad -join ', ') + ' (가능: ' + ($all -join ', ') + ')'); exit 1 }
@@ -41,10 +42,10 @@ function WaitRuns($rs) {
     }
   }
 }
-# 판정이 1초마다의 기록 시각에 달린 시나리오(멈춤 기록의 Alt+Tab·그때 상태, hitch 의 멈춘 칸, away 의 돌아온 뒤 첫 프레임 전 기록,
-# untilstop·gameexit 의 끝에 뺀 시간·묶은 칸 평균, legacy 의 PresentMon 을 켠 순간부터 측정 시작까지)는 먼저 따로 돌림: 모두 한꺼번에 돌리면
+# 판정이 1초마다의 기록 시각에 달린 시나리오(멈춤 기록의 Alt+Tab·그때 상태, hitch 의 멈춘 칸, away 의 돌아온 뒤 첫 프레임 전 기록·awaybg 의 다른 창 구간,
+# untilstop·untilquick·gameexit 의 끝에 뺀 시간·끝 구간·묶은 칸 평균, legacy 의 PresentMon 을 켠 순간부터 측정 시작까지)는 먼저 따로 돌림: 모두 한꺼번에 돌리면
 # (4코어에 30개 넘게) 측정 1초 기록이 1.5초 넘게 밀려 빈 칸이 생기고, 그 칸이 멈춘 때와 겹치면 판정 근거가 없어짐
-$first = @('freezelog', 'frzmany', 'hitch', 'away', 'untilstop', 'gameexit', 'legacy')
+$first = @('freezelog', 'frzmany', 'hitch', 'away', 'awaybg', 'away-ps', 'awaybg-ps', 'untilstop', 'untilquick', 'gameexit', 'legacy')
 $runs1 = @(foreach ($s in @($scen | Where-Object { $first -contains $_ })) { StartRun $s }); WaitRuns $runs1
 $runs2 = @(foreach ($s in @($scen | Where-Object { $first -notcontains $_ })) { StartRun $s }); WaitRuns $runs2
 # 결과는 시나리오 목록 순서로
@@ -56,6 +57,62 @@ function Expect($cond, [string]$msg) {
 }
 function HasVerdict($j, [string]$pat) { @($j.verdicts | Where-Object { $_ -match $pat }).Count -gt 0 }
 function Between($v, $lo, $hi) { $null -ne $v -and [double]$v -ge $lo -and [double]$v -le $hi }
+# 게임 창을 내려 둔 때로 뺀 시간(fps.exS)의 기대값: 진단 기록의 1초마다 줄(시각·맨 앞 창)로 프로그램과 같은 규칙의 다른 창 구간(앞뒤 게임 창
+#  기록까지, 0.1초 칸)을 만들어 그 칸들의 시간을 더하되, 멈춤 기록의 멈춘 동안(그사이 프레임이 없음)은 빼고 Alt+Tab 멈춤은 그 길이를 더함
+#  (게임 멈춤으로 본 멈춤은 남기고, 끝내려고 나간 때의 멈춤은 exS 에 안 들어감). 1초 기록이 밀려도(빈 칸·늦은 기록) 프로그램이 쓴 그 기록으로
+#  셈해서 흔들리지 않음. 프레임이 구간 끝에 걸치는 만큼(한 프레임) 어긋날 수 있어 ±0.15초로 봄. left: 다른 창 구간 밖으로 남는 시간(초)
+function ExpExS($x, [int]$sec) {
+  $gp = [string]$x.gamePid; $lg = [string]$x.log
+  $sm = @([regex]::Matches($lg, '(?m)^\[[^\]]+\]\s+(\d+\.\d)초 CPU .* 앞 (\S+) FPS') | ForEach-Object { [pscustomobject]@{ t = [double]$_.Groups[1].Value; fg = $_.Groups[2].Value } } | Where-Object { $_.fg -ne '-' })
+  $fz = @([regex]::Matches($lg, '멈춤 \d+:\d\d [\d.]+(?:초|ms) \(([\d.]+)~([\d.]+)초\)[^\r\n]*→ (Alt\+Tab\(끝내려고 나간 때\)|Alt\+Tab|게임 멈춤)') | ForEach-Object { [pscustomobject]@{ x0 = [double]$_.Groups[1].Value; x1 = [double]$_.Groups[2].Value; k = $_.Groups[3].Value } })
+  $cut = New-Object 'bool[]' ($sec * 10 + 1)
+  for ($i = 0; $i -lt $sm.Count; $i++) {
+    if ($sm[$i].fg -eq $gp) { continue }
+    $k = $i; while ($k + 1 -lt $sm.Count -and $sm[$k + 1].fg -ne $gp) { $k++ }
+    $lo = $(if ($i -gt 0) { $sm[$i - 1].t } else { 0.0 }); $hi = $(if ($k + 1 -lt $sm.Count) { $sm[$k + 1].t } else { [double]$sec })
+    $c1 = [int][math]::Min($sec * 10, [math]::Floor($hi * 10))
+    for ($c = [int][math]::Max(0, [math]::Floor($lo * 10)); $c -le $c1; $c++) { $cut[$c] = $true }
+    $i = $k
+  }
+  $ex = 0.0; $n = 0
+  for ($c = 0; $c -lt $sec * 10; $c++) {
+    if (-not $cut[$c]) { continue }
+    $n++; $a = $c / 10.0; $b = $a + 0.1; $ov = 0.0
+    foreach ($f in $fz) { $ov += [math]::Max(0.0, [math]::Min($b, $f.x1) - [math]::Max($a, $f.x0)) }
+    $ex += 0.1 - $ov
+  }
+  foreach ($f in $fz) { if ($f.k -eq 'Alt+Tab') { $ex += $f.x1 - $f.x0 } }
+  return [pscustomobject]@{ ex = $ex; left = $sec - $n / 10.0; smN = $sm.Count; fzN = $fz.Count }
+}
+function ExOk($j, $ee) { $null -ne $j.fps.exS -and [math]::Abs([double]$j.fps.exS - $ee.ex) -le 0.15 }
+# 사용률 계산에서 뺄 nvidia-smi 줄 수의 기대값: 진단 기록의 1초마다 줄로 프로그램과 같은 다른 창 구간(앞뒤 게임 창 기록까지)을 만들고,
+#  줄 번호(= 초) r 이 구간 앞뒤 1초 안쪽(lo-1 < r < hi+1)이면 뺌(1초 기록이 밀려도 프로그램이 쓴 그 기록으로 셈해서 흔들리지 않음)
+function ExpNvRows($x, [double]$sec, [int]$rows) {
+  $gp = [string]$x.gamePid
+  $sm = @([regex]::Matches([string]$x.log, '(?m)^\[[^\]]+\]\s+(\d+\.\d)초 CPU .* 앞 (\S+) FPS') | ForEach-Object { [pscustomobject]@{ t = [double]$_.Groups[1].Value; fg = $_.Groups[2].Value } } | Where-Object { $_.fg -ne '-' })
+  $lo = New-Object System.Collections.Generic.List[double]; $hi = New-Object System.Collections.Generic.List[double]
+  for ($i = 0; $i -lt $sm.Count; $i++) {
+    if ($sm[$i].fg -eq $gp) { continue }
+    $k = $i; while ($k + 1 -lt $sm.Count -and $sm[$k + 1].fg -ne $gp) { $k++ }
+    $lo.Add($(if ($i -gt 0) { $sm[$i - 1].t } else { 0.0 })); $hi.Add($(if ($k + 1 -lt $sm.Count) { $sm[$k + 1].t } else { $sec })); $i = $k
+  }
+  $n = 0
+  for ($rw = 0; $rw -lt $rows; $rw++) { for ($w = 0; $w -lt $lo.Count; $w++) { if ($rw -gt $lo[$w] - 1 -and $rw -lt $hi[$w] + 1) { $n++; break } } }
+  return $n
+}
+# 멈출 때까지 끝낸 때 끝 구간(마지막 게임 창 기록 ~ 측정 끝)을 빼는지(프로그램과 같은 규칙): 마지막 게임 창 기록이 측정 끝보다 앞이고 2초 안쪽일 때
+#  (1초 기록이 1초 넘게 밀려 마지막 게임 창 기록이 측정 끝 뒤에 찍혔으면 뺄 끝 구간이 없음)
+function TailNeeded($x, $j) {
+  $t = LastGameT $x; if ($null -eq $t) { return $false }
+  $d = [double]$j.durationS
+  return ($t -lt $d -and $d - $t -le 2)
+}
+# 진단 기록의 1초마다 줄 중 마지막 게임 창 기록의 시각(없으면 $null)
+function LastGameT($x) {
+  $gl = @([regex]::Matches([string]$x.log, '(?m)^\[[^\]]+\]\s+(\d+\.\d)초 CPU .* 앞 (\S+) FPS') | Where-Object { $_.Groups[2].Value -eq [string]$x.gamePid })
+  if (-not $gl.Count) { return $null }
+  return [double]$gl[-1].Groups[1].Value
+}
 
 foreach ($r in $runs) {
   if ($r.s -eq 'pmcalc') {
@@ -149,11 +206,13 @@ foreach ($r in $runs) {
   Expect $x.clipSame '클립보드(clip.exe 대체)에 같은 결과 코드'
   if (-not $j) { continue }
   $base = $r.s -replace '-ps$', ''
-  # 멈출 때까지(untilstop·gameexit): 측정 시간은 끝낸 순간까지(끝내려고 게임에서 나온 마지막 몇 초는 뺌), untilstop 은 시간별 그래프를 10칸 이하로 묶음(tlStep 초씩)
+  # 계산 방식(-ps 면 PowerShell): 진단 기록의 '뺀 FPS' 줄 끝에 남김
+  $calcX = $(if ($base -eq $r.s) { 'cs' } else { 'ps' })
+  # 멈출 때까지(untilstop·untilquick·gameexit): 측정 시간은 끝낸 순간까지(끝내려고 게임에서 나온 마지막 몇 초는 뺌), untilstop 은 시간별 그래프를 10칸 이하로 묶음(tlStep 초씩)
   $secX = $(if ($base -eq 'frzmany') { 30 } else { $Seconds })
-  $durOk = $(if ($base -eq 'untilstop') { Between $j.durationS 21 26 } elseif ($base -eq 'gameexit') { Between $j.durationS 20 22 } else { $j.durationS -eq $secX })
+  $durOk = $(if ($base -eq 'untilstop') { Between $j.durationS 21 26 } elseif ($base -eq 'untilquick') { Between $j.durationS 26 31 } elseif ($base -eq 'gameexit') { Between $j.durationS 20 22 } else { $j.durationS -eq $secX })
   Expect ($j.kind -eq 'game' -and $j.seat -eq 7 -and $durOk) ('종류·좌석·측정 시간 (실제 {0}초)' -f $j.durationS)
-  $tlN = $(if ($base -in @('untilstop', 'gameexit')) { if ($j.tlStep) { [int][math]::Ceiling($j.durationS / $j.tlStep) } else { [int]$j.durationS } } else { $secX })
+  $tlN = $(if ($base -in @('untilstop', 'untilquick', 'gameexit')) { if ($j.tlStep) { [int][math]::Ceiling($j.durationS / $j.tlStep) } else { [int]$j.durationS } } else { $secX })
   Expect (@($j.tl.cpu).Count -eq $tlN) ('CPU 시간축 {0}칸 (실제 {1})' -f $tlN, @($j.tl.cpu).Count)
   Expect ($x.console -notmatch 'Exception|오류가 발생|is not recognized') '콘솔에 예외 없음'
   Expect (-not @($x.procsLeft).Count) ('끝난 뒤 측정 도구가 남지 않음' + $(if (@($x.procsLeft).Count) { ': ' + (@($x.procsLeft) -join ', ') } else { '' }))
@@ -167,7 +226,7 @@ foreach ($r in $runs) {
   $lgPath = Join-Path $x.work 'temp/pcbang-game-test-log.txt'
   Expect ($x.console -match ('1초마다의 기록\(진단 파일\): ' + [regex]::Escape($lgPath) + ' - Win\+R 에 붙여넣으면 열려요')) ('요약: 진단 기록 파일 위치(실제 경로 {0})' -f $lgPath)
   if ($base -ne 'basic') { Expect ($x.console -match '다시 켜면 이 기록이 지워져요 - 공유 폴더\(-Share\)를 정하면 거기에도 남아요') '요약: 공유 폴더가 없으면 사본 안내' }
-  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'untilstop', 'gameexit', 'freezelog', 'frzmany', 'nonv')
+  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'awaybg', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'untilstop', 'untilquick', 'gameexit', 'freezelog', 'frzmany', 'nonv')
   # PresentMon 실행 방식: 새 버전은 표준 출력(측정 중에도 읽힘)+QPC 시각, 옛 버전(legacy)은 결과 파일. 둘 다 이 콘솔에서 창 없이(보안 경고 창 없음)
   $pmc = @($x.calls | Where-Object { $_.file -like 'PresentMon*' })
   if ($base -in @('noadmin', 'nopm', 'nogame')) { Expect (-not $pmc.Count) 'PresentMon 실행 안 함' }
@@ -180,7 +239,7 @@ foreach ($r in $runs) {
     else { Expect (@($j.tl.fps).Count -eq $tlN -and @($j.tl.ftMax).Count -eq $tlN) ('FPS 시간축이 측정 시간과 딱 맞음 {0}칸 (실제 {1})' -f $tlN, @($j.tl.fps).Count) }
     Expect ($j.app -eq 'TslGame.exe') ('게임 이름 TslGame.exe (실제 {0})' -f $j.app)
     Expect ($j.ping.gsHost -eq '203.0.113.10') '게임 서버 연결 찾음'
-    Expect ($j.pmCalc -eq $(if ($base -eq $r.s) { 'cs' } else { 'ps' })) ('계산 방식: {0}' -f $j.pmCalc)
+    Expect ($j.pmCalc -eq $calcX) ('계산 방식: {0}' -f $j.pmCalc)
     Expect ($j.pmMode -eq $(if ($base -eq 'legacy') { 'file' } else { 'live' })) ('PresentMon 방식 기록: {0}' -f $j.pmMode)
     if ($base -ne 'legacy') { Expect ($x.console -match '\| FPS\s+[1-9]\d* \|') '측정 중 실시간 FPS 표시' }
     # 표시 방식 비율·화면에 나간 FPS 는 비율로만 계산(측정 시간 밖 프레임이 섞여도 100%·평균 FPS 를 넘지 않음)
@@ -294,6 +353,20 @@ foreach ($r in $runs) {
       Expect ($j.hzMax -eq 144 -and $j.hzDesk -eq 144) ('모니터 최고 144Hz · 바탕 화면 144Hz (실제 {0} / {1})' -f $j.hzMax, $j.hzDesk)
       Expect (HasVerdict $j '^게임 화면이 60Hz로 나옴\(바탕 화면 144Hz, 모니터 최고 144Hz\)') '판정: 게임 창이 맨 앞일 때 읽은 60Hz'
       Expect (Between $j.awayS 13 15) ('게임 창이 뒤에 있던 시간 14초 (실제 {0})' -f $j.awayS)
+      # FPS 는 게임 창이 맨 앞이던 때만으로(그래도 60fps): 다른 창 구간이 측정 대부분이라 뺀 시간이 김(실측 FPS 데이터에는 안 넣음 - 웹 앱)
+      #  뺀 시간은 프로그램이 쓴 1초마다 기록으로 셈한 값과 같아야 함(기록이 밀리면 구간이 길어짐). 기록이 크게 밀려 다른 창 구간 밖으로 남는 시간이
+      #  2초 아래면 전체 프레임으로 계산(그래도 평균 60fps) - 판정은 그때 FPS·사용률이 낮게 기록됐을 수 있다고
+      $ee = ExpExS $x $Seconds
+      if ($null -ne $j.fps.exS) {
+        Expect ((ExOk $j $ee) -and (Between $j.fps.avg 57 63)) ('게임 창이 앞일 때만으로 FPS: 뺀 시간은 1초마다 기록으로 셈한 {2:0.00}초 ±0.15 (실제 뺀 {0}초, 평균 {1})' -f $j.fps.exS, $j.fps.avg, $ee.ex)
+        $vx = '^측정 중 \d+초 동안 게임 창이 맨 앞에 없었어요\(Alt\+Tab·다른 창\) - FPS·1% 최저·끊김은 그 시간을 빼고 계산했지만 사용률·온도에는 섞였을 수 있어요'
+      } else {
+        Expect ($ee.left -lt 2.3 -and $x.log -match '게임 창을 내려 둔 때 뺀 FPS: 남는 게임 프레임이 너무 적어' -and (Between $j.fps.avg 57 63)) ('1초 기록이 크게 밀려 남는 시간이 2초 아래면 전체 프레임으로 (실제 남는 {0:0.0}초, 평균 {1})' -f $ee.left, $j.fps.avg)
+        $vx = '^측정 중 \d+초 동안 게임 창이 맨 앞에 없었어요\(Alt\+Tab·다른 창\) - 그동안 FPS·사용률이 낮게 기록됐을 수 있어요'
+      }
+      # 사용률은 다른 창 구간을 빼면 남는 기록이 4개(5개 아래)라 전체로 - 판정도 사용률은 섞였을 수 있다고
+      #  (다른 창 구간 밖 기록은 많아야 4개 - 기록이 밀린 빈 칸은 값이 없어 더 적을 수 있음)
+      Expect ($null -eq $j.usageExS -and $x.log -match '게임 창을 내려 둔 때 뺀 사용률: 남는 기록이 너무 적어\(1초마다 기록 [0-4]개' -and (HasVerdict $j $vx)) ('사용률은 남는 기록이 적어 전체로 (실제 {0} / {1})' -f $j.usageExS, ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 사용률[^\r\n]*')).Value)
     }
     'lowhz' {
       # 전체 화면 게임이 60Hz로 바꿈(바탕 화면은 144Hz): 게임 옵션·NVIDIA 재생 빈도 안내, 바탕 화면 값(144)이 아니라 게임 중 값
@@ -371,7 +444,18 @@ foreach ($r in $runs) {
       # 뺀 시간 = 끝낼 때 게임 창이 맨 앞이 아니던 마지막 기록 수(빈 칸이 끝에 있으면 그것도 뺀 시간에 들어감)
       $tail = 0; for ($k = $fgL.Count - 1; $k -ge 0 -and $fgL[$k] -ne [string]$x.gamePid; $k--) { $tail++ }
       Expect ($tail -ge 3 -and $gapN -ge 0 -and $gapN -le 2 -and $j.trimS -ge $tail -and $j.trimS -le $tail + $gapN) ('뺀 시간 = 끝에 게임 창이 뒤에 있던 {0}초{4} (실제 뺀 {1}초, 기록 {2}줄 = 측정 {3}초 + 뺀 시간)' -f $tail, $j.trimS, $fgL.Count, $j.durationS, $(if ($gapN) { ' + 밀린 빈 칸 {0}개까지' -f $gapN } else { '' }))
-      Expect (-not @($j.tl.fps | Where-Object { $_ -lt 120 -or $_ -gt 150 }).Count) ('묶은 FPS 는 그 구간 평균 (실제 {0})' -f (@($j.tl.fps) -join ','))
+      # 마지막 칸은 끝내려고 나간 때(0.3초 멈춤 뒤 20fps)가 들어 낮음(그래프는 전체 프레임 그대로)
+      $fpsB = @($j.tl.fps)
+      Expect ($fpsB.Count -ge 2 -and -not @($fpsB[0..($fpsB.Count - 2)] | Where-Object { $_ -lt 120 -or $_ -gt 150 }).Count -and (Between $fpsB[-1] 20 150)) ('묶은 FPS 는 그 구간 평균, 끝내려고 나간 마지막 칸만 낮을 수 있음 (실제 {0})' -f ($fpsB -join ','))
+      # 마지막 게임 창 기록 뒤 측정 끝까지(끝내려고 나간 때 - 0.3초 멈춤과 그 뒤 백그라운드 20fps)는 FPS·1% 최저·끊김 계산에서 뺌(빼지 않으면 1% 최저 30fps대·끊김 10번 안팎).
+      #  끝내려고 나온 마지막 몇 초를 뺀 것과 같은 일이라 게임 창을 내려 둔 때로 뺀 시간(fps.exS)·'넉넉히' 줄은 없음
+      Expect ($j.fps.low1 -ge 120 -and $j.fps.low01 -ge 100 -and $j.fps.maxms -le 15 -and $j.fps.stutters -eq 0 -and $null -eq $j.fps.exS) ('끝내려고 나간 때(0.3초 멈춤·20fps)는 뺌 (실제 1% 최저 {0}, 0.1% 최저 {1}, 최대 {2}ms, 끊김 {3}번, 뺀 시간 {4})' -f $j.fps.low1, $j.fps.low01, $j.fps.maxms, $j.fps.stutters, $j.fps.exS)
+      $ok = $x.log -match ('끝내려고 게임에서 나온 때 뺀 FPS: 마지막 게임 창 기록 [\d.]+초 뒤 · 끝내려고 나간 때 멈춤 1개 · 뺀 프레임 (\d+)개\([\d.]+초\) → 평균 [\d.]+fps · 1% 최저 [\d.]+fps · 끊긴 시간 [\d.]+% \(전체 프레임으로는 [\d.]+fps · ([\d.]+)fps · [\d.]+%\) · 계산 {0}\r?\n' -f $calcX)
+      Expect ($ok -and [int]$matches[1] -ge 15 -and [double]$matches[2] -lt 100) ('진단 기록: 끝내려고 나온 때 뺀 FPS 줄(전체 프레임으로는 1% 최저가 낮음) (실제 {0})' -f ([regex]::Match([string]$x.log, '끝내려고 게임에서 나온 때 뺀 FPS[^\r\n]*')).Value)
+      Expect ($x.console -notmatch '넉넉히' -and $x.log -notmatch '게임 창을 내려 둔 때 뺀 FPS') '끝내려고 나온 때는 게임 창을 내려 둔 때로 안 셈(넉넉히 줄 없음)'
+      # 프레임 시간 중 작업 비율도 남긴 프레임으로: 가짜 PresentMon 의 보통 프레임은 CPU 60%·그래픽 95% 그대로라 기록 시각과 상관없이 딱 그 값
+      #  (끝 구간의 프레임 - 멈춤·20fps, CPU 95%·그래픽 13% 안팎 - 이 섞이면 어긋남)
+      Expect ((Between $j.cpuBusyPct 59.9 60.1) -and (Between $j.gpuBusyPct 94.9 95.1)) ('프레임 시간 중 작업 비율도 남긴 프레임으로: CPU 60%·그래픽 95% (실제 CPU {0}%, 그래픽 {1}%)' -f $j.cpuBusyPct, $j.gpuBusyPct)
       Expect ($pmc[0].args -match '-timed 3632 ') ('PresentMon 은 최대 60분(+대기)으로 켜 두고 끝낼 때 세션을 멈춤 (실제 {0})' -f $pmc[0].args)
       Expect (Between $j.fps.avg 135 146) ('평균 fps (실제 {0})' -f $j.fps.avg)
       Expect ($x.console -match '경과\s+0:2\d\(Enter로 끝\)') '측정 중 경과 시간 표시'
@@ -383,6 +467,24 @@ foreach ($r in $runs) {
       Expect ($x.console -match '멈춤 기록 - 0\.2초 넘게 멈춘 때 1번 \(게임 창을 내려 둔 때 1번 포함\):') '요약: 멈춤 기록(끝내려고 나간 때)'
       Expect ($x.console -match ('끝내려고 게임에서 나온 마지막 {0}초는 빼고 계산했어요' -f $j.trimS)) '요약: 뺀 시간 줄'
     }
+    'untilquick' {
+      # 멈출 때까지: 게임 창이 맨 앞인 채로 28번째 기록 뒤 곧바로 Enter(끝에 다른 창 기록이 없어 잘라 낼 것이 없음). 가짜 PresentMon 은 마지막 게임 창 기록
+      #  0.15초 뒤부터 멈춤 없이 백그라운드 20fps(끝내려고 나간 때) → 잘라 낸 기록이 없어도 마지막 게임 창 기록 뒤 측정 끝까지(1초 안쪽)의 프레임은 빼야 함
+      #  (빼지 않으면 1% 최저 40fps 안팎). 1초 기록이 1.5초 넘게 밀려 끝에 빈 칸이 생기면 그 빈 칸만 잘림
+      $fgL = @([regex]::Matches([string]$x.log, '(?m)^\[[^\]]+\]\s+\d+\.\d초 CPU .* 앞 (\S+) FPS') | ForEach-Object { $_.Groups[1].Value })
+      $gapN = $j.durationS + [int]$j.trimS - $fgL.Count
+      Expect ($j.until -eq $true -and (Between $j.durationS 26 31) -and $fgL.Count -ge 26 -and -not @($fgL | Where-Object { $_ -ne [string]$x.gamePid }).Count -and $gapN -ge 0 -and $gapN -le 2 -and $(if ($gapN -eq 0) { $null -eq $j.trimS } else { [int]$j.trimS -le $gapN })) ('끝에 다른 창 기록이 없어 잘라 낸 것 없음{3} (실제 측정 {0}초 · 뺀 {1}초 · 기록 {2}줄 모두 게임 창)' -f $j.durationS, $j.trimS, $fgL.Count, $(if ($gapN) { ' - 밀린 빈 칸 {0}개까지' -f $gapN } else { '' }))
+      Expect ($j.fps.low1 -ge 120 -and $j.fps.low01 -ge 100 -and $j.fps.maxms -le 15 -and $j.fps.stutters -eq 0 -and $null -eq $j.fps.exS -and (Between $j.fps.avg 135 146)) ('마지막 게임 창 기록 뒤(20fps)는 뺌 (실제 평균 {5}, 1% 최저 {0}, 0.1% 최저 {1}, 최대 {2}ms, 끊김 {3}번, 뺀 시간 {4})' -f $j.fps.low1, $j.fps.low01, $j.fps.maxms, $j.fps.stutters, $j.fps.exS, $j.fps.avg)
+      $tm = [regex]::Match([string]$x.log, ('끝내려고 게임에서 나온 때 뺀 FPS: 마지막 게임 창 기록 [\d.]+초 뒤 · 끝내려고 나간 때 멈춤 0개 · 뺀 프레임 (\d+)개\([\d.]+초\) → 평균 [\d.]+fps · 1% 최저 [\d.]+fps · 끊긴 시간 [\d.]+% \(전체 프레임으로는 [\d.]+fps · ([\d.]+)fps · [\d.]+%\) · 계산 {0}\r?\n' -f $calcX))
+      #  전체 프레임 1% 최저가 낮은지는 끝 구간이 0.5초 이상일 때만(20fps 는 마지막 게임 창 기록 0.15초 뒤부터라 끝 구간이 짧으면 20fps 프레임이 0~2개뿐)
+      $roomy = (TailNeeded $x $j) -and ([double]$j.durationS - (LastGameT $x)) -ge 0.5
+      if (TailNeeded $x $j) { Expect ($tm.Success -and [int]$tm.Groups[1].Value -ge 10 -and (-not $roomy -or [double]$tm.Groups[2].Value -lt 100)) ('진단 기록: 끝 구간 뺀 FPS 줄(멈춤 0개, 끝 구간이 0.5초 이상이면 전체 프레임으로는 1% 최저가 낮음) (실제 {0})' -f ([regex]::Match([string]$x.log, '끝내려고 게임에서 나온 때 뺀 FPS[^\r\n]*')).Value) }
+      else { Expect ($x.log -notmatch '끝내려고 게임에서 나온 때 뺀 FPS') '진단 기록: 마지막 게임 창 기록이 측정 끝 뒤라 끝 구간 없음' }
+      Expect ($j.frzN -eq 0 -and $j.awayS -eq 0 -and $x.console -notmatch '넉넉히' -and $x.log -notmatch '게임 창을 내려 둔 때 뺀 FPS' -and ($gapN -gt 0 -or $x.console -notmatch '끝내려고 게임에서 나온 마지막')) ('멈춤·다른 창 없음, 넉넉히·뺀 시간 줄 없음 (멈춤 {0}번, awayS {1})' -f $j.frzN, $j.awayS)
+      # 프레임 시간 중 작업 비율도 남긴 프레임으로: 가짜 PresentMon 의 보통 프레임은 CPU 60%·그래픽 95% 그대로라 기록 시각과 상관없이 딱 그 값
+      #  (끝 구간의 프레임 - 멈춤·20fps, CPU 95%·그래픽 13% 안팎 - 이 섞이면 어긋남)
+      Expect ((Between $j.cpuBusyPct 59.9 60.1) -and (Between $j.gpuBusyPct 94.9 95.1)) ('프레임 시간 중 작업 비율도 남긴 프레임으로: CPU 60%·그래픽 95% (실제 CPU {0}%, 그래픽 {1}%)' -f $j.cpuBusyPct, $j.gpuBusyPct)
+    }
     'gameexit' {
       # 멈출 때까지 측정 중 게임이 먼저 꺼짐(21번째 기록 뒤 - 런처 창이 맨 앞, 26번째 초에 Enter): 측정 중에 적어 둔 이름으로 꺼진 게임을 찾고
       #  (런처 - 그래픽 30%·4fps - 를 게임으로 잡지 않음) 게임 창이 마지막으로 맨 앞이던 때까지만 계산(런처를 보던 마지막 5초는 뺌)
@@ -390,6 +492,10 @@ foreach ($r in $runs) {
       Expect (Between $j.fps.avg 135 146) ('게임이 켜져 있던 동안의 평균 fps (실제 {0})' -f $j.fps.avg)
       Expect ($x.log -match ('· 프로세스 번호 {0} · ' -f $x.gamePid)) ('꺼진 게임을 측정 중 적어 둔 그래픽 기록으로 찾음(런처 아님, 프로세스 번호 {0}) (실제 {1})' -f $x.gamePid, ([regex]::Match([string]$x.log, '· 프로세스 번호 \d+')).Value)
       Expect ($j.awayS -eq 0 -and -not (HasVerdict $j 'Alt\+Tab|GameLauncher')) ('뺀 뒤에는 게임 창이 계속 맨 앞·런처 판정 없음 (awayS {0})' -f $j.awayS)
+      # 끝 구간 뺀 FPS 줄은 마지막 게임 창 기록이 측정 끝(2초 안쪽) 앞일 때만(1초 기록이 1초 넘게 밀려 측정 끝 뒤에 찍혔으면 뺄 끝 구간이 없음)
+      $needTail = TailNeeded $x $j
+      $tailOk = $x.log -match ('끝내려고 게임에서 나온 때 뺀 FPS: 마지막 게임 창 기록 [\d.]+초 뒤 · 끝내려고 나간 때 멈춤 0개 · 뺀 프레임 \d+개\([\d.]+초\) → [^\r\n]* · 계산 {0}\r?\n' -f $calcX)
+      Expect ($(if ($needTail) { $tailOk } else { $x.log -notmatch '끝내려고 게임에서 나온 때 뺀 FPS' }) -and $null -eq $j.fps.exS -and $x.console -notmatch '넉넉히') ('진단 기록: 끝 구간 뺀 FPS 줄{1}, 뺀 시간 없음 (실제 {0})' -f ([regex]::Match([string]$x.log, '끝내려고 게임에서 나온 때 뺀 FPS[^\r\n]*')).Value, $(if ($needTail) { '' } else { ' 없음(마지막 게임 창 기록이 측정 끝 뒤)' }))
       Expect ($x.console -match ('끝내려고 게임에서 나온 마지막 {0}초는 빼고 계산했어요' -f $j.trimS)) '요약: 뺀 시간 줄'
     }
     'freezelog' {
@@ -447,6 +553,10 @@ foreach ($r in $runs) {
       Expect ((@($fzA | ForEach-Object { [int]$_.ms } | Sort-Object) -join ',') -eq '480,500,4000' -and (@($fzA | ForEach-Object { [int]$_.t } | Sort-Object) -join ',') -eq '5,10,12') ('Alt+Tab 멈춤은 긴 것 3개만(5초 4초·10초 0.5초·12초 0.48초) (실제 {0})' -f ((@($fzA) | ForEach-Object { '{0}초 {1}ms' -f $_.t, $_.ms }) -join ', '))
       Expect ((@($fzO | ForEach-Object { [int]$_.ms } | Sort-Object) -join ',') -eq '245,250,255,260,270,280,290,300,3000') ('Alt+Tab 아닌 멈춤은 긴 순서로 9개 (실제 {0})' -f ((@($fzO) | ForEach-Object { $_.ms }) -join ','))
       $ts = @($fz | ForEach-Object { [int]$_.t }); Expect (($ts -join ',') -eq '5,10,12,15,19,20,21,22,23,24,25,26') ('시작 시각·시간순 (실제 {0})' -f ($ts -join ','))
+      # 게임 창을 내려 둔 때를 뺀 다시 계산: Alt+Tab 멈춤 4번만 빠지고 게임 멈춤 16번(다른 창 구간 안에서 끝난 5.4초 0.23초 포함 - keepAt)은 끊김으로 남음,
+      #  가장 긴 프레임은 3초 게임 멈춤, 뺀 시간은 1초마다 기록으로 셈한 값(멈춘 동안은 프레임이 없어 빼고, 남긴 멈춤은 안 셈)
+      $ee = ExpExS $x 30
+      Expect ($j.fps.stutters -eq ($j.frzN - $j.frzAwN) -and $j.fps.maxms -ge 2990 -and (ExOk $j $ee)) ('다시 계산한 FPS: 게임 멈춤은 모두 끊김으로 남음(16번)·가장 긴 3초·뺀 시간은 기록으로 셈한 {3:0.00}초 ±0.15 (실제 끊김 {0}번, 최대 {1}ms, 뺀 {2}초)' -f $j.fps.stutters, $j.fps.maxms, $j.fps.exS, $ee.ex)
       # 15.2초부터 3초 멈춤: 멈춘 뒤 1.6초에 다른 창으로 감 → Alt+Tab 이 아님(멈춤에 대한 반응). 그동안 D: 디스크가 끝난 것 없이 멈춤·그래픽 드라이버·프로그램 응답 없음
       $big = @($fz | Where-Object { $_.ms -eq 3000 })[0]
       # 진단 기록의 근거: 멈추고 처음 잰 기록(16초)은 게임 창, 그 뒤 기록(17초)은 다른 창 → 게임 멈춤(멈춤에 대한 반응은 Alt+Tab 이 아님)
@@ -457,6 +567,10 @@ foreach ($r in $runs) {
       $aw2 = @($fz | Where-Object { $_.ms -eq 4000 })[0]
       Expect ($aw2 -and @($aw2.why).Count -eq 1 -and @($aw2.why)[0] -eq 'away') ('게임 창을 내려 둔 동안의 4초 멈춤은 Alt+Tab 만 (실제 [{0}])' -f (@($aw2.why) -join ','))
       Expect (Between $j.awayS 6 10) ('게임 창이 뒤에 있던 시간 8초 (실제 {0})' -f $j.awayS)
+      # CPU 클럭 처음·끝도 게임 창이 맨 앞이던 기록만으로: 다른 창 구간(5~13·16~18초 기록) 12개 안팎을 빼면 30개가 안 돼 비교하지 않음
+      #  (전체 30개로는 비교했음 - 그래프는 전체 그대로)
+      $clkN = @($j.tl.clk | Where-Object { $_ -gt 0 }).Count
+      Expect ($null -ne $j.usageExS -and $j.usageExS -ge 8 -and $null -eq $j.cpu.clockStart -and $null -eq $j.cpu.clockEnd -and $clkN -ge 20 -and @($j.usageExK) -contains 'gu' -and @($j.usageExK) -notcontains 'cclk') ('CPU 클럭 처음·끝은 게임 창이 맨 앞이던 기록만으로(30개 아래라 비교 안 함) (실제 뺀 기록 {0}개, 처음 {1} · 끝 {2}, 그래프 {3}칸, 다시 낸 것 {4})' -f $j.usageExS, $j.cpu.clockStart, $j.cpu.clockEnd, $clkN, (@($j.usageExK) -join ','))
       # 1초 넘는 멈춤 중 Alt+Tab 이 아닌 것(3초)이 있으므로 게임 창이 뒤에 있던 시간이 길어도 Alt+Tab 탓으로 돌리지 않음.
       #  횟수·가장 긴 시간은 게임 창을 내려 둔 때(5초의 4초 멈춤 - 진짜 멈춤 3초보다 김)를 빼고 셈(frz1N·frz1Ms - 웹 앱도 같은 값으로)
       Expect ($j.fps.freezeN -eq 2 -and $j.frz1N -eq 1 -and (Between $j.frz1Ms 2990 3010)) ('1초 넘는 멈춤 2번 중 Alt+Tab 아닌 것 1번·3초 (실제 {0}번 중 {1}번·{2}ms)' -f $j.fps.freezeN, $j.frz1N, $j.frz1Ms)
@@ -484,7 +598,7 @@ foreach ($r in $runs) {
     }
     'legacy' {
       # 옛 PresentMon 1.3(결과 파일·PresentMon 시작부터 초 시각·Dropped 열): 측정 시작이 그 시계로 몇 초인지(PresentMon 을 켠 순간 기준)로 맞춤.
-      #  마지막 프레임 기준이면 약 1초(-timed 가 측정 시간 + 1초) 어긋남. 끊김 120ms 3번 + 측정 시작부터 6.8초의 1.5초 멈춤
+      #  마지막 프레임 기준이면 약 1초(-timed 가 측정 시간 + 1초) 어긋남. 끊김 120ms 3번 + 측정 시작부터 6.4초의 1.5초 멈춤
       Expect ((Between $j.fps.avg 124 138) -and $j.fps.stutters -eq 4) ('옛 PresentMon 도 평균·끊김(120ms 3번 + 1.5초 멈춤) (실제 {0}, {1})' -f $j.fps.avg, $j.fps.stutters)
       $sh = $(if ($x.log -match '시각 PresentMon 시작 기준\(측정 시작 (-?\d+\.\d\d)초\)') { [double]$matches[1] } else { $null })
       Expect (Between $sh (-0.3) 0.7) ('시각 기준: PresentMon 을 켠 순간부터 측정 시작까지(마지막 프레임 기준이면 약 1초) (실제 {0})' -f $sh)
@@ -513,11 +627,57 @@ foreach ($r in $runs) {
       $z = @($j.frz)[0]
       Expect ($j.fps.freezeN -eq 1 -and (Between $j.fps.freezeMaxMs 4850 4950) -and $j.frzN -eq 1 -and $j.frzAwN -eq 1 -and @($j.frz).Count -eq 1 -and $z.t -eq 2 -and (@($z.why) -join ',') -eq 'away') ('4.9초 멈춤 1번은 Alt+Tab 만 (실제 {0}번 {1}ms, 기록 {2}번·Alt+Tab {3}번, {4}초 [{5}])' -f $j.fps.freezeN, $j.fps.freezeMaxMs, $j.frzN, $j.frzAwN, $z.t, (@($z.why) -join ','))
       Expect ($j.frz1N -eq 0 -and $null -eq $j.frz1Ms) ('1초 넘는 멈춤 중 Alt+Tab 아닌 것 0번 (실제 {0})' -f $j.frz1N)
+      # 게임 창을 내려 둔 때를 뺀 FPS: 4.9초 멈춘 프레임(Alt+Tab)과 다른 창 구간 2개(앞뒤 게임 창 기록까지 - 2~6초·13~16초)에 끝난 프레임을 빼서
+      #  끊긴 시간·1% 최저·최대 프레임 시간이 멀쩡함(빼지 않으면 끊긴 시간 24%대·1% 최저 한 자리). 뺀 시간 약 8.6초(0.6 + 4.9 + 3.1).
+      #  멈춘 횟수·가장 긴 멈춤은 위처럼 전체 프레임 그대로
+      # 사용률·전력·클럭 제한·병목도 게임 창이 맨 앞이던 때만으로(가짜 성능 카운터·nvidia-smi 는 내려 둔 동안 CPU 20%·바쁜 코어 35%·그래픽 12%·전력 38W대·
+      #  전력 한도 아님): 빼지 않으면 그래픽 평균 70~80%대·병목이 그래픽이 아님. 프레임 시간 중 그래픽 작업 비율도 뺀 평균 프레임 시간으로(빼지 않으면 70%대)
+      Expect ($null -ne $j.usageExS -and (Between $j.usageExS 7 12) -and $j.gpu.utilAvg -ge 95 -and $j.cpu.coreAvg -ge 90 -and $j.cpu.avg -ge 44 -and (Between $j.gpu.powerAvg 104 110) -and $j.gpu.powerCapPct -ge 99 -and $j.gpuBusyPct -ge 93 -and $j.bottleneck -eq '그래픽') ('게임 창이 앞일 때만 사용률·전력·병목 (실제 뺀 기록 {0}개, 그래픽 {1}%, 바쁜 코어 {2}%, CPU {3}%, 전력 {4}W, 전력 한도 {5}%, 그래픽 작업 {6}%, 병목 {7})' -f $j.usageExS, $j.gpu.utilAvg, $j.cpu.coreAvg, $j.cpu.avg, $j.gpu.powerAvg, $j.gpu.powerCapPct, $j.gpuBusyPct, $j.bottleneck)
+      # nvidia-smi 줄은 진단 기록의 1초마다 줄로 만든 다른 창 구간의 앞뒤 1초까지(줄 번호 = 초) - 그 수와 똑같이 뺐는지
+      $um = [regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 사용률: 1초마다 기록 \d+개 중 \d+개 · nvidia-smi (\d+)줄 중 (\d+)줄 뺌 → [^\r\n]*\(전체로는 CPU [\d.]+% · 바쁜 코어 ([\d.]+)% · 그래픽 ([\d.]+)% · 전력 [\d.]+W\)')
+      $nvE = $(if ($um.Success) { ExpNvRows $x $j.durationS ([int]$um.Groups[1].Value) } else { -1 })
+      Expect ($um.Success -and $nvE -gt 0 -and [int]$um.Groups[2].Value -eq $nvE -and [double]$um.Groups[3].Value -lt 90 -and [double]$um.Groups[4].Value -lt 90) ('진단 기록: 뺀 사용률 줄 - nvidia-smi 는 다른 창 구간 앞뒤 1초까지 {1}줄, 전체로는 바쁜 코어·그래픽이 낮음 (실제 {0})' -f ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 사용률[^\r\n]*')).Value, $nvE)
+      Expect ($x.console -match 'CPU 평균 [\d.]+% \(가장 바쁜 코어 평균 [\d.]+%\) · 그래픽 평균 [\d.]+% · 메모리 최고 [\d.]+% \(평균은 게임 창이 맨 앞이던 때만\)') '요약: 사용률 평균은 게임 창이 맨 앞이던 때만'
+      # 다시 낸 것(usageExK - 웹 앱 안내): 그래픽 사용률·온도·전력·그래픽 클럭 처음·끝·클럭 제한 시간. CPU 클럭 처음·끝은 20초 측정이라 원래 안 냄
+      Expect ((@($j.usageExK) -join ',') -eq 'gu,tmp,pw,gclk,rsn' -and $null -ne $j.gpu.clockStart) ('다시 낸 것: 그래픽 사용률·온도·전력·그래픽 클럭 처음·끝·클럭 제한 시간 (실제 {0}, 그래픽 클럭 {1}→{2})' -f (@($j.usageExK) -join ','), $j.gpu.clockStart, $j.gpu.clockEnd)
+      #  뺀 시간은 1초마다 기록으로 셈한 값(기록이 밀리면 구간이 달라짐 - 보통 0.6 + 4.9 + 3.1 = 8.6초)
+      $ee = ExpExS $x $Seconds
+      Expect ((ExOk $j $ee) -and (Between $j.fps.exS 6 14) -and $j.fps.stutterTimePct -le 1 -and $j.fps.low1 -ge 100 -and (Between $j.fps.avg 135 150) -and $j.fps.maxms -lt 100) ('Alt+Tab 때를 뺀 FPS: 뺀 시간은 1초마다 기록으로 셈한 {5:0.00}초 ±0.15·끊긴 시간 1% 이하·1% 최저 100 이상 (실제 뺀 {0}초, 끊긴 {1}%, 1% 최저 {2}, 평균 {3}, 최대 {4}ms)' -f $j.fps.exS, $j.fps.stutterTimePct, $j.fps.low1, $j.fps.avg, $j.fps.maxms, $ee.ex)
+      Expect ((HasVerdict $j '^측정 중 \d초 동안 게임 창이 맨 앞에 없었어요\(Alt\+Tab·다른 창\) - FPS·1% 최저·끊김·사용률·전력은 그 시간을 빼고 계산했어요\(그래프에는 그대로 나와요\)') -and -not (HasVerdict $j '끊긴 프레임이 전체 시간|1% 최저 .*절반 미만') -and $x.console -match '게임 창을 내려 둔\(Alt\+Tab\) 때를 앞뒤로 넉넉히 잡아 [\d.]+초는 FPS·1% 최저·끊김 계산에서 뺐어요' -and $x.log -match '게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 2개 · Alt\+Tab 멈춤 1개') ('판정·요약·진단 기록: 뺀 시간 안내, 끊김·1% 최저 판정 없음 (실제 {0} / {1})' -f (@($j.verdicts | Where-Object { $_ -match '맨 앞에|끊긴|최저' }) -join ' / '), ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 FPS[^\r\n]*')).Value)
       Expect ((HasVerdict $j '^게임 화면이 1초 넘게 멈춘 적 1번\(가장 길게 4\.9초\) - 모두 게임 창을 내려 둔\(Alt\+Tab\) 때라 문제 아니에요') -and (HasVerdict $j '^측정 중 \d초 동안 게임 창이 맨 앞에 없었어요')) ('판정: 멈춤은 모두 Alt+Tab 때·게임 창이 맨 앞에 없던 시간 (실제 {0})' -f (@($j.verdicts | Where-Object { $_ -match '멈춘 적|맨 앞에' }) -join ' / '))
       # 진단 기록: 멈춘 동안 기록에 게임 창도 있고(돌아온 뒤 첫 프레임 전) 첫 기록은 다른 창 → Alt+Tab
       $ok = $x.log -match '멈춤 0:02 4\.9초 \([\d.]+~[\d.]+초\) · 직전 기록 (게임 창|없음) · 멈춘 동안 기록 (\d)개\(다른 창 (\d)개, 첫 기록 다른 창\) → Alt\+Tab\r?\n'
       Expect ($ok -and [int]$matches[2] -gt [int]$matches[3] -and [int]$matches[3] -ge 2) ('진단 기록: 멈춘 동안 기록 중 마지막은 게임 창이어도 첫 기록(다른 창)으로 Alt+Tab (실제 {0})' -f $(if ($ok) { $matches[0].Trim() } else { ([regex]::Match([string]$x.log, '멈춤 0:0\d[^\r\n]*')).Value }))
       Expect ($x.console -match '0:02 4\.9초 멈춤 - 게임 창이 뒤에 있었음\(Alt\+Tab\)') '요약: 멈춤 기록(Alt+Tab)'
+      Expect ($x.log -match ('게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 2개 · Alt\+Tab 멈춤 1개 · 뺀 프레임 \d+개\([\d.]+초\) → [^\r\n]* · 계산 {0}\r?\n' -f $calcX)) ('진단 기록: 뺀 FPS 계산 방식 {0} (실제 {1})' -f $calcX, ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 FPS[^\r\n]*')).Value)
+    }
+    'awaybg' {
+      # 테두리 없는 창 게임: 2.6~8.6초에 다른 창이 맨 앞이고 게임은 그동안 멈추지 않고 20fps(백그라운드 FPS 제한)로 계속 그림.
+      #  그 프레임을 FPS·1% 최저·끊김 계산에서 빼야 함(빼지 않으면 평균 107·1% 최저 20fps). 0.2초 넘게 멈춘 프레임은 없음
+      Expect (Between $j.awayS 5 7) ('게임 창이 뒤에 있던 시간 6초 (실제 {0})' -f $j.awayS)
+      #  뺀 시간은 1초마다 기록으로 셈한 값(보통 2~9초 기록 사이 7.1초)
+      $ee = ExpExS $x $Seconds
+      Expect ((ExOk $j $ee) -and (Between $j.fps.exS 5 12) -and (Between $j.fps.avg 138 150) -and $j.fps.low1 -ge 100 -and $j.fps.stutterTimePct -le 1 -and $j.fps.maxms -lt 40) ('다른 창 동안의 20fps 프레임은 뺌: 뺀 시간은 1초마다 기록으로 셈한 {5:0.00}초 ±0.15·평균 138 이상·1% 최저 100 이상 (실제 뺀 {0}초, 평균 {1}, 1% 최저 {2}, 끊긴 {3}%, 최대 {4}ms)' -f $j.fps.exS, $j.fps.avg, $j.fps.low1, $j.fps.stutterTimePct, $j.fps.maxms, $ee.ex)
+      Expect ($j.frzN -eq 0 -and $j.fps.freezeN -eq 0) ('멈춤 없음 (실제 {0}번)' -f $j.frzN)
+      # 프레임 시간 중 CPU 작업 비율: 다른 창 동안의 20fps 프레임은 대기를 게임 안에서 해 CPU 작업이 프레임 시간의 95%(가짜 PresentMon) →
+      #  FPS 를 계산한 프레임만으로 내면 보통 프레임의 60%(그 프레임을 섞으면 90%대)
+      Expect ((Between $j.cpuBusyPct 55 65) -and $j.gpuBusyPct -ge 93) ('프레임 시간 중 작업 비율은 남긴 프레임으로: CPU 60% 안팎·그래픽 95% 안팎 (실제 CPU {0}%, 그래픽 {1}%)' -f $j.cpuBusyPct, $j.gpuBusyPct)
+      # 사용률·전력·클럭 제한·병목도 게임 창이 맨 앞이던 때만으로(가짜 성능 카운터·nvidia-smi 는 내려 둔 동안 CPU 20%·바쁜 코어 35%·그래픽 12%·전력 38W대·
+      #  전력 한도 아님): 빼지 않으면 그래픽 평균 70~80%대·병목이 그래픽이 아님. 프레임 시간 중 그래픽 작업 비율도 뺀 평균 프레임 시간으로(빼지 않으면 70%대)
+      Expect ($null -ne $j.usageExS -and (Between $j.usageExS 6 10) -and $j.gpu.utilAvg -ge 95 -and $j.cpu.coreAvg -ge 90 -and $j.cpu.avg -ge 44 -and (Between $j.gpu.powerAvg 104 110) -and $j.gpu.powerCapPct -ge 99 -and $j.gpuBusyPct -ge 93 -and $j.bottleneck -eq '그래픽') ('게임 창이 앞일 때만 사용률·전력·병목 (실제 뺀 기록 {0}개, 그래픽 {1}%, 바쁜 코어 {2}%, CPU {3}%, 전력 {4}W, 전력 한도 {5}%, 그래픽 작업 {6}%, 병목 {7})' -f $j.usageExS, $j.gpu.utilAvg, $j.cpu.coreAvg, $j.cpu.avg, $j.gpu.powerAvg, $j.gpu.powerCapPct, $j.gpuBusyPct, $j.bottleneck)
+      # nvidia-smi 줄은 진단 기록의 1초마다 줄로 만든 다른 창 구간의 앞뒤 1초까지(줄 번호 = 초) - 그 수와 똑같이 뺐는지
+      $um = [regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 사용률: 1초마다 기록 \d+개 중 \d+개 · nvidia-smi (\d+)줄 중 (\d+)줄 뺌 → [^\r\n]*\(전체로는 CPU [\d.]+% · 바쁜 코어 ([\d.]+)% · 그래픽 ([\d.]+)% · 전력 [\d.]+W\)')
+      $nvE = $(if ($um.Success) { ExpNvRows $x $j.durationS ([int]$um.Groups[1].Value) } else { -1 })
+      Expect ($um.Success -and $nvE -gt 0 -and [int]$um.Groups[2].Value -eq $nvE -and [double]$um.Groups[3].Value -lt 90 -and [double]$um.Groups[4].Value -lt 90) ('진단 기록: 뺀 사용률 줄 - nvidia-smi 는 다른 창 구간 앞뒤 1초까지 {1}줄, 전체로는 바쁜 코어·그래픽이 낮음 (실제 {0})' -f ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 사용률[^\r\n]*')).Value, $nvE)
+      Expect ($x.console -match 'CPU 평균 [\d.]+% \(가장 바쁜 코어 평균 [\d.]+%\) · 그래픽 평균 [\d.]+% · 메모리 최고 [\d.]+% \(평균은 게임 창이 맨 앞이던 때만\)') '요약: 사용률 평균은 게임 창이 맨 앞이던 때만'
+      # 다시 낸 것(usageExK - 웹 앱 안내): 그래픽 사용률·온도·전력·그래픽 클럭 처음·끝·클럭 제한 시간. CPU 클럭 처음·끝은 20초 측정이라 원래 안 냄
+      Expect ((@($j.usageExK) -join ',') -eq 'gu,tmp,pw,gclk,rsn' -and $null -ne $j.gpu.clockStart) ('다시 낸 것: 그래픽 사용률·온도·전력·그래픽 클럭 처음·끝·클럭 제한 시간 (실제 {0}, 그래픽 클럭 {1}→{2})' -f (@($j.usageExK) -join ','), $j.gpu.clockStart, $j.gpu.clockEnd)
+      Expect ((HasVerdict $j '^측정 중 \d초 동안 게임 창이 맨 앞에 없었어요\(Alt\+Tab·다른 창\) - FPS·1% 최저·끊김·사용률·전력은 그 시간을 빼고 계산했어요\(그래프에는 그대로 나와요\)') -and -not (HasVerdict $j '1% 최저 .*절반 미만|끊긴 프레임이 전체 시간|끊김\(스터터\)')) ('판정: 뺀 시간 안내, 프레임 급락·끊김 판정 없음 (실제 {0})' -f (@($j.verdicts) -join ' / '))
+      $ok = $x.log -match ('게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 1개 · Alt\+Tab 멈춤 0개 · 뺀 프레임 (\d+)개\([\d.]+초\) → [^\r\n]* · 계산 {0}\r?\n' -f $calcX)
+      Expect ($ok -and [int]$matches[1] -ge 120) ('진단 기록: 다른 창 구간 1개·뺀 프레임 120개 이상·계산 방식 {1} (실제 {0})' -f ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 FPS[^\r\n]*')).Value, $calcX)
+      Expect ($x.console -match '게임 창을 내려 둔\(Alt\+Tab\) 때를 앞뒤로 넉넉히 잡아 [\d.]+초는 FPS·1% 최저·끊김 계산에서 뺐어요') '요약: 뺀 시간 줄'
+      # 화면에 나간 FPS 도 뺀 평균으로 다시(평균 × 화면에 나간 비율 - 가짜 PresentMon 은 20프레임마다 하나를 못 내보냄: 95%)
+      Expect ((Between $j.present.droppedPct 4.5 5.5) -and $null -ne $j.present.displayedFps -and (Between ($j.present.displayedFps / $j.fps.avg) 0.94 0.96)) ('화면에 나간 FPS 는 뺀 평균 × 화면에 나간 비율 (실제 {0} / {1}, 못 나간 {2}%)' -f $j.present.displayedFps, $j.fps.avg, $j.present.droppedPct)
     }
     'noadmin' {
       Expect ($j.admin -eq $false -and $j.pmNote -match '관리자') ('이유: 관리자 권한 (실제 {0})' -f $j.pmNote)

@@ -344,11 +344,14 @@ public class PcbPmAgg {
 }
 public class PcbPmEntry {
   public List<double> ft = new List<double>(); public List<double> ts = new List<double>(); public int gapN, nw;
+  // 프레임마다 그래픽·CPU 작업 시간(ms, 없으면 NaN - ft 와 같은 순서): 남긴 프레임만으로 작업 비율을 낼 때 씀
+  public List<double> gbv = new List<double>(), cbv = new List<double>();
   public PcbPmAgg a = new PcbPmAgg(), w = new PcbPmAgg();
 }
 public class PcbPmStats {
   public int n, w1, w01, stut, smooth, rough, frz, band, hid; public bool abs, useT;
   public double tot, med, p99, max, s1, s01, stutMs, lowMs, frzMax, gapMs, shift;
+  public int gbN, cbN; public double gbS, cbS;
   public int[] fpsTl = new int[0]; public double[] ftMaxTl = new double[0]; public double[] ftMaxAt = new double[0];
 }
 public static class PcbPm {
@@ -404,6 +407,7 @@ public static class PcbPm {
         else if (iMs >= 0) { if (Num(f, iMs, out g)) t = g * 0.001; }
         if (tStart && !double.IsNaN(t)) t += ft * 0.001;
         e.ft.Add(ft); e.ts.Add(t);
+        double gv, cv; e.gbv.Add(Num(f, c[0], out gv) ? gv : double.NaN); e.cbv.Add(Num(f, c[1], out cv) ? cv : double.NaN);
         bool inW = TsAbs && t >= 0 && t < seconds;
         if (inW) e.nw++;
         if (ft > 5000) { e.gapN++; continue; }
@@ -447,12 +451,35 @@ public static class PcbPm {
   }
   // all: 프레임 시간(ms), ts: 프레임 시각(초), tsAbs: ts 가 측정 시작 기준인지, seconds: 측정 시간, pre: 측정 시작 전후로 있을 수 있는 시간(이보다 먼 시각이 많으면 시계가 다른 것),
   // rel0: ts 가 PresentMon 시작부터 초(옛 PresentMon)일 때 측정 시작이 그 시계로 몇 초인지(모르면 NaN)
-  public static PcbPmStats Stats(double[] all, double[] ts, bool tsAbs, int seconds, double pre, double rel0) {
+  public static PcbPmStats Stats(double[] all, double[] ts, bool tsAbs, int seconds, double pre, double rel0) { return StatsEx(all, ts, tsAbs, seconds, pre, rel0, null, null, null, null); }
+  // 게임 창을 내려 둔(Alt+Tab) 때를 뺀 통계: awLo~awHi 구간(측정 시작 기준 초, 0.1초 칸으로 표시)에 끝난 프레임과 exAt(Alt+Tab 멈춤 프레임이 끝난 시각)의 프레임을 뺌.
+  //  keepAt(게임 멈춤으로 본 프레임이 끝난 시각)은 그 구간에 있어도 남김. 시각 비교는 마이크로초로 반올림해서(PowerShell 계산과 같게).
+  //  시각을 못 쓰면(useT 거짓) 뺄 수 없어 전체 프레임 그대로
+  static long Us(double t) { return (long)Math.Round(t * 1e6); }
+  static bool Drop(double t, bool[] cut, Dictionary<long, bool> exH, Dictionary<long, bool> kpH) {
+    long u = Us(t);
+    if (exH.ContainsKey(u)) return true;
+    if (cut == null || kpH.ContainsKey(u)) return false;
+    int c = (int)Math.Floor(t * 10); return c >= 0 && c < cut.Length && cut[c];
+  }
+  public static PcbPmStats StatsEx(double[] all, double[] ts, bool tsAbs, int seconds, double pre, double rel0, double[] awLo, double[] awHi, double[] exAt, double[] keepAt) { return StatsEx(all, ts, tsAbs, seconds, pre, rel0, awLo, awHi, exAt, keepAt, null, null); }
+  // gb·cb: 프레임마다 그래픽·CPU 작업 시간(ms, 없으면 NaN - all 과 길이가 같을 때만 씀). 남긴 실제 프레임(5초 이하)의 합·개수를 gbS·gbN·cbS·cbN 에
+  //  (프레임 시간 중 작업 비율 = 작업 시간 평균 ÷ 프레임 시간 평균을 FPS 와 같은 프레임으로)
+  static void Bsy(double[] v, int k, ref double sum, ref int cnt) { if (v != null && !double.IsNaN(v[k])) { sum += v[k]; cnt++; } }
+  public static PcbPmStats StatsEx(double[] all, double[] ts, bool tsAbs, int seconds, double pre, double rel0, double[] awLo, double[] awHi, double[] exAt, double[] keepAt, double[] gb, double[] cb) {
     int N = all.Length; bool rel = !tsAbs;
+    if (gb != null && gb.Length != N) gb = null;
+    if (cb != null && cb.Length != N) cb = null;
+    double gbS = 0, cbS = 0; int gbN = 0, cbN = 0;
     bool useT = ts != null && ts.Length == N && N > 0 && seconds > 0;
     if (useT) foreach (double t in ts) if (double.IsNaN(t) || double.IsInfinity(t)) { useT = false; break; }
     if (useT && tsAbs) { int inb = 0; foreach (double t in ts) if (t >= -pre && t <= seconds + pre) inb++; if (inb < N * 0.9) tsAbs = false; }
-    if (!useT) return Core(new List<double>(all), null, null, 0);
+    if (!useT) {
+      for (int k = 0; k < N; k++) if (all[k] <= 5000) { Bsy(gb, k, ref gbS, ref gbN); Bsy(cb, k, ref cbS, ref cbN); }
+      PcbPmStats s0 = Core(new List<double>(all), null, null, 0);
+      s0.gbS = gbS; s0.gbN = gbN; s0.cbS = cbS; s0.cbN = cbN;
+      return s0;
+    }
     // 측정 시작과 비교할 수 없는 시계면 마지막 프레임을 측정 끝으로. PresentMon 시작부터의 시각이고 측정 시작이 그 시계로 몇 초인지 알면 그걸로
     //  (멈출 때까지는 측정을 끝내고 몇 초 뒤에 PresentMon 을 끄고 게임에서 나온 마지막 몇 초도 빼서, 마지막 프레임 기준이면 몇 초씩 어긋남)
     double shift = 0;
@@ -460,17 +487,30 @@ public static class PcbPm {
       shift = ts[N - 1] - seconds + 1e-6;
       if (rel && !double.IsNaN(rel0)) { int inb = 0; foreach (double t in ts) if (t - rel0 >= -pre && t - rel0 <= seconds + pre) inb++; if (inb >= N * 0.9) shift = rel0; }
     }
+    Dictionary<long, bool> exH = new Dictionary<long, bool>(), kpH = new Dictionary<long, bool>(); bool[] cut = null;
+    if (exAt != null) foreach (double x in exAt) exH[Us(x)] = true;
+    if (keepAt != null) foreach (double x in keepAt) kpH[Us(x)] = true;
+    if (awLo != null && awHi != null && awLo.Length > 0) {
+      cut = new bool[seconds * 10 + 1];
+      for (int i = 0; i < awLo.Length && i < awHi.Length; i++) {
+        if (double.IsNaN(awLo[i]) || double.IsNaN(awHi[i])) continue;
+        int c0 = (int)Math.Max(0, Math.Floor(awLo[i] * 10)), c1 = (int)Math.Min(seconds * 10, Math.Floor(awHi[i] * 10));
+        for (int c = c0; c <= c1; c++) cut[c] = true;
+      }
+    }
+    bool chk = cut != null || exH.Count > 0;
     List<double> F = new List<double>(N), T = new List<double>(N); List<bool> R = new List<bool>(N); int hid = 0;
     for (int k = 0; k < N; k++) {
       double tk = ts[k] - shift;
       if (k > 0) {
         double gap = (ts[k] - ts[k - 1]) * 1000 - all[k];
-        if (gap >= 1000) { double th = tk - all[k] / 1000; if (th >= 0 && th < seconds) { F.Add(gap); T.Add(th); R.Add(false); hid++; } }
+        if (gap >= 1000) { double th = tk - all[k] / 1000; if (th >= 0 && th < seconds && !(chk && Drop(th, cut, exH, kpH))) { F.Add(gap); T.Add(th); R.Add(false); hid++; } }
       }
-      if (tk >= 0 && tk < seconds) { F.Add(all[k]); T.Add(tk); R.Add(true); }
+      if (tk >= 0 && tk < seconds && !(chk && Drop(tk, cut, exH, kpH))) { F.Add(all[k]); T.Add(tk); R.Add(true); if (all[k] <= 5000) { Bsy(gb, k, ref gbS, ref gbN); Bsy(cb, k, ref cbS, ref cbN); } }
     }
     PcbPmStats s = Core(F, T, R, seconds);
     s.hid = hid; s.abs = tsAbs; s.shift = shift; s.useT = true;
+    s.gbS = gbS; s.gbN = gbN; s.cbS = cbS; s.cbN = cbN;
     return s;
   }
 }
@@ -706,13 +746,16 @@ function PmReadPs($path, $qpc0, $qpcF, $seconds) {
       $key = $(if ($f.Length -gt $iApp) { $f[$iApp] } else { '' }) + '|' + $(if ($null -ne $iPid -and $f.Length -gt $iPid) { $f[$iPid] } else { '' })
       if ($null -ne $iSc -and $f.Length -gt $iSc) { $key += '|' + $f[$iSc] }
       $e = $by[$key]
-      if ($null -eq $e) { $e = @{ ft = (New-Object System.Collections.Generic.List[double]); ts = (New-Object System.Collections.Generic.List[double]); gapN = 0; nw = 0; a = (NewAgg); w = (NewAgg) }; $by[$key] = $e }
+      if ($null -eq $e) { $e = @{ ft = (New-Object System.Collections.Generic.List[double]); ts = (New-Object System.Collections.Generic.List[double]); gbv = (New-Object System.Collections.Generic.List[double]); cbv = (New-Object System.Collections.Generic.List[double]); gapN = 0; nw = 0; a = (NewAgg); w = (NewAgg) }; $by[$key] = $e }
       $t = [double]::NaN
       if ($null -ne $iQ) { $q = [long]0; if ($f.Length -gt $iQ -and [long]::TryParse($f[$iQ], $ist, $inv, [ref]$q)) { $t = ($q - $qpc0) / $qpcF } }
       elseif ($null -ne $iS) { $g = 0.0; if ($f.Length -gt $iS -and [double]::TryParse($f[$iS], $flt, $inv, [ref]$g)) { $t = $g } }
       elseif ($null -ne $iMs) { $g = 0.0; if ($f.Length -gt $iMs -and [double]::TryParse($f[$iMs], $flt, $inv, [ref]$g)) { $t = $g * 0.001 } }
       if ($tStart -and -not [double]::IsNaN($t)) { $t += $ft * 0.001 }
       $e.ft.Add($ft); $e.ts.Add($t)
+      # 프레임마다 그래픽·CPU 작업 시간(없으면 NaN - C# 과 같게): 남긴 프레임만으로 작업 비율을 낼 때 씀
+      $gv = [double]::NaN; if ($null -ne $iGb -and $f.Length -gt $iGb) { $g = 0.0; if ([double]::TryParse($f[$iGb], $flt, $inv, [ref]$g)) { $gv = $g } }; $e.gbv.Add($gv)
+      $cv = [double]::NaN; if ($null -ne $iCpuB -and $f.Length -gt $iCpuB) { $g = 0.0; if ([double]::TryParse($f[$iCpuB], $flt, $inv, [ref]$g)) { $cv = $g } }; $e.cbv.Add($cv)
       # 측정 시간 안의 프레임인지(측정 시작 전 대기 시간의 프레임은 표시 방식·지연 같은 값에 섞지 않음)
       $inW = ($tsAbs -and $t -ge 0 -and $t -lt $seconds)
       if ($inW) { $e.nw++ }
@@ -740,7 +783,7 @@ function PmCorePs($F, $T, $R, $nb) {
   # 화면 멈춤: 1초 넘는 프레임(5초 넘는 공백 포함) 횟수·가장 긴 시간
   foreach ($x in $F) { if ($x -le 5000) { $lst.Add($x) }; if ($x -ge 1000) { $frz++; if ($x -gt $frzMax) { $frzMax = $x }; if ($x -gt 5000) { $gapMs += $x } } }
   $arr = $lst.ToArray(); $n = $arr.Length
-  $s = @{ n = $n; tot = 0.0; med = 0.0; p99 = 0.0; max = 0.0; s1 = 0.0; w1 = 0; s01 = 0.0; w01 = 0; stut = 0; stutMs = 0.0; lowMs = 0.0; smooth = 0; rough = 0; frz = $frz; frzMax = $frzMax; gapMs = $gapMs; band = 0; hid = 0; abs = $false; useT = $false; shift = 0.0; fpsTl = (New-Object 'int[]' 0); ftMaxTl = (New-Object 'double[]' 0); ftMaxAt = (New-Object 'double[]' 0) }
+  $s = @{ n = $n; tot = 0.0; med = 0.0; p99 = 0.0; max = 0.0; s1 = 0.0; w1 = 0; s01 = 0.0; w01 = 0; stut = 0; stutMs = 0.0; lowMs = 0.0; smooth = 0; rough = 0; frz = $frz; frzMax = $frzMax; gapMs = $gapMs; band = 0; hid = 0; abs = $false; useT = $false; shift = 0.0; gbS = 0.0; gbN = 0; cbS = 0.0; cbN = 0; fpsTl = (New-Object 'int[]' 0); ftMaxTl = (New-Object 'double[]' 0); ftMaxAt = (New-Object 'double[]' 0) }
   if ($n -eq 0) { return $s }
   $tot = 0.0; foreach ($x in $arr) { $tot += $x }
   $srt = [double[]]$arr.Clone(); [Array]::Sort($srt)
@@ -783,19 +826,41 @@ function PmCorePs($F, $T, $R, $nb) {
   }
   return $s
 }
-function PmStatsPs($all, $ts, $tsAbs, $seconds, $pre, $rel0) {
+function PmStatsPs($all, $ts, $tsAbs, $seconds, $pre, $rel0, $awLo = $null, $awHi = $null, $exAt = $null, $keepAt = $null, $gb = $null, $cb = $null) {
   $N = $all.Length; $rel = -not $tsAbs; $r0 = [double]::NaN; if ($null -ne $rel0) { $r0 = [double]$rel0 }
+  # 프레임마다 그래픽·CPU 작업 시간(C# StatsEx 와 같게 - 길이가 다르면 안 씀): 남긴 실제 프레임(5초 이하)의 합·개수
+  if ($null -ne $gb -and $gb.Length -ne $N) { $gb = $null }; if ($null -ne $cb -and $cb.Length -ne $N) { $cb = $null }
+  $gbS = 0.0; $gbN = 0; $cbS = 0.0; $cbN = 0; $bz = ($null -ne $gb -or $null -ne $cb)
   $useT = ($null -ne $ts -and $ts.Length -eq $N -and $N -gt 0 -and $seconds -gt 0)
   if ($useT) { foreach ($t in $ts) { if ([double]::IsNaN($t) -or [double]::IsInfinity($t)) { $useT = $false; break } } }
   # 측정 시작과 비교할 수 없는 시계(프레임 시각이 측정 앞뒤 범위를 크게 벗어남)면 마지막 프레임을 기준으로 측정 시간만큼
   if ($useT -and $tsAbs) { $inb = 0; foreach ($t in $ts) { if ($t -ge -$pre -and $t -le $seconds + $pre) { $inb++ } }; if ($inb -lt $N * 0.9) { $tsAbs = $false } }
-  if (-not $useT) { return (PmCorePs $all $null $null 0) }
+  if (-not $useT) {
+    if ($bz) { for ($k = 0; $k -lt $N; $k++) { if ($all[$k] -le 5000) { if ($null -ne $gb -and -not [double]::IsNaN($gb[$k])) { $gbS += $gb[$k]; $gbN++ }; if ($null -ne $cb -and -not [double]::IsNaN($cb[$k])) { $cbS += $cb[$k]; $cbN++ } } } }
+    $s = PmCorePs $all $null $null 0; $s.gbS = $gbS; $s.gbN = $gbN; $s.cbS = $cbS; $s.cbN = $cbN; return $s
+  }
   # PresentMon 시작부터의 시각(옛 PresentMon)이고 측정 시작이 그 시계로 몇 초인지 알면 그걸로(멈출 때까지는 마지막 프레임 기준이면 몇 초씩 어긋남)
   $shift = 0.0
   if (-not $tsAbs) {
     $shift = $ts[$N - 1] - $seconds + 1e-6
     if ($rel -and -not [double]::IsNaN($r0)) { $inb = 0; foreach ($t in $ts) { if ($t - $r0 -ge -$pre -and $t - $r0 -le $seconds + $pre) { $inb++ } }; if ($inb -ge $N * 0.9) { $shift = $r0 } }
   }
+  # 게임 창을 내려 둔 때 빼기(C# StatsEx 와 같게): 구간은 0.1초 칸으로, 프레임이 끝난 시각은 마이크로초로 반올림해 비교
+  $exH = @{}; $kpH = @{}; $cut = $null
+  foreach ($x in @($exAt)) { if ($null -ne $x) { $exH[[long][math]::Round([double]$x * 1e6)] = $true } }
+  foreach ($x in @($keepAt)) { if ($null -ne $x) { $kpH[[long][math]::Round([double]$x * 1e6)] = $true } }
+  if ($null -ne $awLo -and $null -ne $awHi) {
+    $aL = @($awLo); $aH = @($awHi)
+    if ($aL.Count) {
+      $cut = New-Object 'bool[]' ($seconds * 10 + 1)
+      for ($i = 0; $i -lt $aL.Count -and $i -lt $aH.Count; $i++) {
+        if ([double]::IsNaN([double]$aL[$i]) -or [double]::IsNaN([double]$aH[$i])) { continue }
+        $c0 = [int][math]::Max(0.0, [math]::Floor([double]$aL[$i] * 10)); $c1 = [int][math]::Min([double]($seconds * 10), [math]::Floor([double]$aH[$i] * 10))
+        for ($c = $c0; $c -le $c1; $c++) { $cut[$c] = $true }
+      }
+    }
+  }
+  $chk = ($null -ne $cut -or $exH.Count -gt 0)
   $F = New-Object System.Collections.Generic.List[double]; $T = New-Object System.Collections.Generic.List[double]; $R = New-Object System.Collections.Generic.List[bool]; $hid = 0
   for ($k = 0; $k -lt $N; $k++) {
     if ($gui -and ($k % 20000) -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
@@ -803,12 +868,12 @@ function PmStatsPs($all, $ts, $tsAbs, $seconds, $pre, $rel0) {
     if ($k -gt 0) {
       # 숨은 멈춤: PresentMon 은 4초 넘게 화면을 안 그린 창을 목록에서 지웠다가 다시 잡아서, 긴 프레임 줄 없이 시각만 건너뜀 → 그 시간을 멈춘 프레임으로 넣음
       $gap = ($ts[$k] - $ts[$k - 1]) * 1000 - $all[$k]
-      if ($gap -ge 1000) { $th = $tk - $all[$k] / 1000; if ($th -ge 0 -and $th -lt $seconds) { $F.Add($gap); $T.Add($th); $R.Add($false); $hid++ } }
+      if ($gap -ge 1000) { $th = $tk - $all[$k] / 1000; if ($th -ge 0 -and $th -lt $seconds) { $dr = $false; if ($chk) { $u = [long][math]::Round($th * 1e6); if ($exH.ContainsKey($u)) { $dr = $true } elseif ($null -ne $cut -and -not $kpH.ContainsKey($u)) { $c = [int][math]::Floor($th * 10); $dr = $c -ge 0 -and $c -lt $cut.Length -and $cut[$c] } }; if (-not $dr) { $F.Add($gap); $T.Add($th); $R.Add($false); $hid++ } } }
     }
-    if ($tk -ge 0 -and $tk -lt $seconds) { $F.Add($all[$k]); $T.Add($tk); $R.Add($true) }
+    if ($tk -ge 0 -and $tk -lt $seconds) { $dr = $false; if ($chk) { $u = [long][math]::Round($tk * 1e6); if ($exH.ContainsKey($u)) { $dr = $true } elseif ($null -ne $cut -and -not $kpH.ContainsKey($u)) { $c = [int][math]::Floor($tk * 10); $dr = $c -ge 0 -and $c -lt $cut.Length -and $cut[$c] } }; if (-not $dr) { $F.Add($all[$k]); $T.Add($tk); $R.Add($true); if ($bz -and $all[$k] -le 5000) { if ($null -ne $gb -and -not [double]::IsNaN($gb[$k])) { $gbS += $gb[$k]; $gbN++ }; if ($null -ne $cb -and -not [double]::IsNaN($cb[$k])) { $cbS += $cb[$k]; $cbN++ } } } }
   }
   $s = PmCorePs $F $T $R $seconds
-  $s.hid = $hid; $s.abs = $tsAbs; $s.shift = $shift; $s.useT = $true
+  $s.hid = $hid; $s.abs = $tsAbs; $s.shift = $shift; $s.useT = $true; $s.gbS = $gbS; $s.gbN = $gbN; $s.cbS = $cbS; $s.cbN = $cbN
   return $s
 }
 
@@ -1396,10 +1461,17 @@ if ($untilStop -and $script:finishWhy -eq 'user') {
 }
 
 # ---------- PresentMon 결과 해석 ----------
+# PresentMon 통계 → 결과의 fps 값. 프레임 시간이 거의 일정(90% 이상이 중간값 ±3%)하면 FPS 제한에 걸려 있다는 뜻(capFps = 1000 / 중간값)
+function FpsOf($st) {
+  $n = $st.n; $tot = $st.tot
+  $f = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($st.s1 / $st.w1)); low01 = R1 (1000.0 / ($st.s01 / $st.w01)); p50ms = R1 $st.med; p99ms = R1 $st.p99; maxms = R1 $st.max; stutters = $st.stut; stutterPerMin = R1 ($st.stut / ($tot / 60000.0)); stutterTimePct = R1 ($st.stutMs * 100 / $tot); below60Pct = R1 ($st.lowMs * 100 / $tot); smoothPct = R1 ($st.smooth * 100 / [math]::Max(1, $n - 1)); roughPct = R1 ($st.rough * 100 / [math]::Max(1, $n - 1)); freezeN = $st.frz; freezeMaxMs = [int]$st.frzMax; pauseS = R1 ($st.gapMs / 1000) }
+  if ($st.band -ge $n * 0.9 -and $st.med -gt 0) { $f.capFps = [int][math]::Round(1000.0 / $st.med) }
+  return $f
+}
 $pmSw = [System.Diagnostics.Stopwatch]::StartNew()
 # 옛 PresentMon(시각이 PresentMon 시작부터 초): 측정 시작이 그 시계로 몇 초인지(PresentMon 을 켠 순간 기준)
 $pmRel0 = [double]::NaN; if ($null -ne $script:pmQ0) { $pmRel0 = ($qpc0 - $script:pmQ0) / $qpcF }
-$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $ftMaxAt = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmPid = $null; $pmCalc = $null; $byApp = $null; $pick = $null; $tsAbs = $false; $pmSt = $null
+$fps = $null; $fpsTl = @(); $ftMaxTl = @(); $ftMaxAt = @(); $gpuBusyRatio = $null; $cpuBusyRatio = $null; $present = $null; $latency = $null; $pmApp = $null; $pmPid = $null; $pmCalc = $null; $byApp = $null; $pick = $null; $tsAbs = $false; $pmSt = $null; $dispR = $null
 if ($pmProc) {
   if ($gui) { SetProgress '측정 끝 - FPS 기록 계산 중...' 100 '' }
   $len = 0; try { $len = (Get-Item -LiteralPath $pmCsv -ErrorAction Stop).Length } catch {}
@@ -1427,29 +1499,27 @@ if ($pmProc) {
         $e = $byApp[$pick]
         $pmApp = ($pick -split '\|')[0]; try { $pmPid = [int](($pick -split '\|')[1]) } catch {}
         $st = $null
-        if ($pmFast) { try { $st = [PcbPm]::Stats($e.ft.ToArray(), $e.ts.ToArray(), $tsAbs, $Seconds, $pmPre, $pmRel0) } catch { $st = $null } }
-        if ($null -eq $st) { $st = PmStatsPs $e.ft.ToArray() $e.ts.ToArray() $tsAbs $Seconds $pmPre $pmRel0; $pmCalc = 'ps' }
+        if ($pmFast) { try { $st = [PcbPm]::StatsEx($e.ft.ToArray(), $e.ts.ToArray(), $tsAbs, $Seconds, $pmPre, $pmRel0, $null, $null, $null, $null, $e.gbv.ToArray(), $e.cbv.ToArray()) } catch { $st = $null } }
+        if ($null -eq $st) { $st = PmStatsPs $e.ft.ToArray() $e.ts.ToArray() $tsAbs $Seconds $pmPre $pmRel0 $null $null $null $null $e.gbv.ToArray() $e.cbv.ToArray(); $pmCalc = 'ps' }
         $pmSt = $st
         if ($st.n -lt 30) { $pmNote = '측정하는 동안 게임 프레임이 거의 없음(게임 화면을 맨 앞에 두고 플레이했는지 확인)' }
         else {
-          $n = $st.n; $tot = $st.tot
-          $fps = [ordered]@{ frames = $n; avg = R1 ($n * 1000.0 / $tot); low1 = R1 (1000.0 / ($st.s1 / $st.w1)); low01 = R1 (1000.0 / ($st.s01 / $st.w01)); p50ms = R1 $st.med; p99ms = R1 $st.p99; maxms = R1 $st.max; stutters = $st.stut; stutterPerMin = R1 ($st.stut / ($tot / 60000.0)); stutterTimePct = R1 ($st.stutMs * 100 / $tot); below60Pct = R1 ($st.lowMs * 100 / $tot); smoothPct = R1 ($st.smooth * 100 / [math]::Max(1, $n - 1)); roughPct = R1 ($st.rough * 100 / [math]::Max(1, $n - 1)); freezeN = $st.frz; freezeMaxMs = [int]$st.frzMax; pauseS = R1 ($st.gapMs / 1000) }
-          # 프레임 시간이 거의 일정(90% 이상이 중간값 ±3%)하면 FPS 제한에 걸려 있다는 뜻(제한값 = 1000 / 중간값)
-          if ($st.band -ge $n * 0.9 -and $st.med -gt 0) { $fps.capFps = [int][math]::Round(1000.0 / $st.med) }
+          $n = $st.n; $tot = $st.tot; $fps = FpsOf $st
           $fpsTl = @($st.fpsTl); $ftMaxTl = @($st.ftMaxTl | ForEach-Object { R1 $_ }); $ftMaxAt = @($st.ftMaxAt)
           # 표시 방식·지연 같은 값은 측정 시간 안의 프레임으로(시각을 측정 시작과 맞출 수 없으면 전체 - 그래서 횟수가 아닌 비율로만 씀:
-          #  표시 방식 비율은 표시 방식을 읽은 프레임 중에서, 화면에 나간 FPS 는 평균 FPS × 화면에 나간 비율)
+          #  표시 방식 비율은 표시 방식을 읽은 프레임 중에서, 화면에 나간 FPS 는 평균 FPS × 화면에 나간 비율).
+          #  프레임 시간 중 그래픽·CPU 작업 비율은 FPS 를 계산한 프레임 그대로(작업 시간 평균 ÷ 프레임 시간 평균)
           $ag = $(if ($st.abs) { $e.w } else { $e.a })
-          if ($ag.cbn -gt 0) { $cpuBusyRatio = R1 (($ag.cb / $ag.cbn) / ($tot / $n) * 100) }
+          if ($st.cbN -gt 0) { $cpuBusyRatio = R1 (($st.cbS / $st.cbN) / ($tot / $n) * 100) }
           $pres = [ordered]@{}
           if ($ag.modes.Count) { $top = @($ag.modes.GetEnumerator() | Sort-Object Value -Descending)[0]; $mT = 0; foreach ($mv in $ag.modes.Values) { $mT += $mv }; $pres.mode = [string]$top.Key; $pres.modePct = R1 ($top.Value * 100 / [math]::Max(1, $mT)) }
           if ($ag.syncN -gt 0) { $pres.vsync = ($ag.sync / $ag.syncN) -ge 0.9 }
           if ($ag.tearN -gt 0) { $pres.tearing = ($ag.tear / $ag.tearN) -ge 0.5 }
-          if ($ag.dispN -gt 0) { $pres.droppedPct = R1 ($ag.drop * 100 / $ag.dispN); $pres.displayedFps = R1 ($n * 1000.0 / $tot * ($ag.dispN - $ag.drop) / $ag.dispN) }
+          if ($ag.dispN -gt 0) { $dispR = ($ag.dispN - $ag.drop) / $ag.dispN; $pres.droppedPct = R1 ($ag.drop * 100 / $ag.dispN); $pres.displayedFps = R1 ($n * 1000.0 / $tot * $dispR) }
           if ($ag.aen -gt 0) { $pres.animErrMs = [math]::Round($ag.ae / $ag.aen, 2) }
           if ($pres.Count) { $present = $pres }
           if ($ag.lat.Count -ge 20) { $la = $ag.lat.ToArray(); [Array]::Sort($la); $latency = [ordered]@{ n = $la.Length; med = R1 $la[[int][math]::Floor(($la.Length - 1) / 2)]; p95 = R1 $la[[int][math]::Floor(($la.Length - 1) * 0.95)] } }
-          if ($ag.gbn -gt 0) { $gpuBusyRatio = R1 (($ag.gb / $ag.gbn) / ($tot / $n) * 100) }
+          if ($st.gbN -gt 0) { $gpuBusyRatio = R1 (($st.gbS / $st.gbN) / ($tot / $n) * 100) }
         }
       } else { $pmNote = '게임 프레임을 찾지 못함(게임이 실행 중이었는지 확인)' }
     } catch { $pmNote = 'PresentMon 결과를 읽지 못함' }
@@ -1462,7 +1532,7 @@ if ($pmProc) { Log ('PresentMon 결과 파일 {0}KB → {1} ({2:0.0}초)' -f [in
 Remove-Item -LiteralPath $pmCsv, $pmErr, $pmOut -Force -ErrorAction SilentlyContinue
 
 # ---------- nvidia-smi 결과 ----------
-$nvT = @(); $nvU = @(); $nvC = @(); $nvP = @(); $nvF = @(); $nvM = @(); $nvMc = @(); $nvPs = @(); $rsnN = 0; $rsnPcap = 0; $rsnTherm = 0; $rsnHw = 0
+$nvT = @(); $nvU = @(); $nvC = @(); $nvP = @(); $nvF = @(); $nvM = @(); $nvMc = @(); $nvPs = @(); $nvR = @(); $rsnN = 0; $rsnPcap = 0; $rsnTherm = 0; $rsnHw = 0
 if (Test-Path $nvCsv) {
   $inv = [Globalization.CultureInfo]::InvariantCulture; $flt = [Globalization.NumberStyles]::Float
   # 측정 시간만큼만(측정이 끝난 뒤 더 쌓인 줄은 버림: 그래프 시간축을 CPU·FPS 그래프와 맞춤)
@@ -1476,13 +1546,16 @@ if (Test-Path $nvCsv) {
         $nvM += ,(& $num $f[5]); $nvMc += ,(& $num $f[6])
         if ($f[7] -match '^P\d+$') { $nvPs += $f[7] }
       }
-      # 클럭 제한 이유 비트: 0x4 전력 한도(SW Power Cap), 0x20·0x40 발열, 0x8·0x80 하드웨어 감속(전원부·파워 이상)
+      # 클럭 제한 이유 비트: 0x4 전력 한도(SW Power Cap), 0x20·0x40 발열, 0x8·0x80 하드웨어 감속(전원부·파워 이상).
+      #  줄마다도 남김($nvR - 게임 창이 맨 앞이던 때만으로 다시 셀 때, 못 읽은 줄은 $null)
+      $bits = $null
       if ($f.Count -ge 9 -and $f[8] -match '0x([0-9a-fA-F]+)') {
         $bits = [Convert]::ToUInt64($matches[1], 16); $rsnN++
         if ($bits -band 0x4) { $rsnPcap++ }
         if ($bits -band 0x60) { $rsnTherm++ }
         if ($bits -band 0x88) { $rsnHw++ }
       }
+      $nvR += ,$bits
     }
   }
 }
@@ -1547,7 +1620,8 @@ Log ('윈도우 이벤트: {0} ({1:0.0}초)' -f $(if ($null -eq $evList) { '못 
 
 # ---------- 요약 ----------
 $cpuA = @($tl | ForEach-Object { $_.cpu }); $coreA = @($tl | ForEach-Object { $_.core }); $gpuA = @($tl | ForEach-Object { $_.gpu }); $memA = @($tl | ForEach-Object { $_.mem }); $dlatA = @($tl | ForEach-Object { $_.dlat })
-if (@($nvU | Where-Object { $null -ne $_ }).Count) { $gpuUse = $nvU } else { $gpuUse = $gpuA }
+$gpuUseNv = [bool]@($nvU | Where-Object { $null -ne $_ }).Count
+if ($gpuUseNv) { $gpuUse = $nvU } else { $gpuUse = $gpuA }
 function PingSum($vals) {
   $all = @($vals | Where-Object { $null -ne $_ })
   if (-not $all.Count) { return $null }
@@ -1772,18 +1846,145 @@ try {
 } catch {}
 Log ('게임 {0} · 프로세스 번호 {1} · 0.2초 넘게 멈춘 때 {2}번(그중 게임 창을 내려 둔 때 {3}번)' -f (LogV $(if ($pmApp) { $pmApp } else { $gameExe })), (@($gameIds | ForEach-Object { [string]$_ } | Select-Object -Unique) -join ','), $frzN, $frzAwN)
 foreach ($l in $frzLog) { Log $l }
+
+# ---------- 게임 창을 내려 둔 때를 뺀 FPS·사용률 ----------
+# 게임 창을 내려 둔(Alt+Tab·다른 창) 동안의 프레임은 FPS·1% 최저·끊김 계산에서 뺌: 전체 화면 게임은 그동안 안 그려 긴 프레임 하나가 되고, 창 모드 게임은
+#  FPS 를 낮춰(백그라운드 FPS 제한) 계속 그려서, 남겨 두면 평균·1% 최저가 낮게·끊긴 시간이 길게 나옴(성능 문제가 아님).
+#  뺄 것: Alt+Tab 으로 본 멈춤의 프레임 + 다른 창이 맨 앞이던 1초마다의 기록이 이어진 구간(언제 바꿨는지는 그 사이 어딘가라 앞뒤 게임 창
+#  기록까지 넓게)에 끝난 프레임. 게임 멈춤으로 본 프레임은 그 구간에 걸쳐도 남김. 남는 프레임이 30개·2초 아래면 전체 프레임 그대로.
+#  멈출 때까지 끝낸 때는 끝 구간도 뺌(아래 $tailLo).
+#  멈춘 횟수·가장 긴 멈춤·시간별 그래프·표시 방식 비율은 전체 프레임으로(화면에 나간 FPS 는 새 평균 × 화면에 나간 비율).
+#  프레임 시간 중 그래픽·CPU 작업 비율은 남긴 프레임만으로(작업 시간 평균 ÷ 프레임 시간 평균 - 내려 둔 동안의 프레임은 긴 프레임이라 비율을 낮추거나
+#  백그라운드 FPS 제한의 대기가 CPU 작업으로 잡혀 CPU 쪽을 부풀림).
+#  fps.exS: 이렇게 계산했다는 표시이자 뺀 시간(초, 5초 넘는 프레임(쉰 시간)을 뺀 것도 넣음, 0일 수 있음 - 웹 앱은 이 값이 있으면 실측 FPS 데이터에 넣는 기준을 넓힘).
+#  쉰 시간(fps.pauseS - '5초 넘게 멈춘 …초는 FPS 계산에서 뺌')은 뺀 뒤 남은 것으로: 전체 화면 게임을 5초 넘게 내려 둔 때는 exS 에 들어가 두 번 세지 않게
+# 다른 창 구간(앞뒤 게임 창 기록의 시각): FPS 를 못 쟀어도 사용률 계산에 씀
+$awLo = New-Object System.Collections.Generic.List[double]; $awHi = New-Object System.Collections.Generic.List[double]
+try {
+  if ($gameIds.Count) {
+    if (-not $uwp) { $uwp = @{} }
+    $kn = @($tl | Where-Object { $_.fg })
+    for ($i = 0; $i -lt $kn.Count; $i++) {
+      if ($gameIds -contains $kn[$i].fg -or $uwp.ContainsKey($kn[$i].fg)) { continue }
+      $j = $i; while ($j + 1 -lt $kn.Count -and $gameIds -notcontains $kn[$j + 1].fg -and -not $uwp.ContainsKey($kn[$j + 1].fg)) { $j++ }
+      $awLo.Add($(if ($i -gt 0) { [double]$kn[$i - 1].t } else { 0.0 })); $awHi.Add($(if ($j + 1 -lt $kn.Count) { [double]$kn[$j + 1].t } else { [double]$Seconds })); $i = $j
+    }
+  }
+} catch { $awLo.Clear(); $awHi.Clear() }
+# 멈출 때까지 끝낸 때: 끝내려고 나온 마지막 몇 초는 위에서 잘랐지만, 마지막 게임 창 기록($tCut)과 측정 끝 사이(1초 안쪽)의 언제 나갔는지는 몰라
+#  그 사이에 끝난 프레임도 뺌(테두리 없는 창 게임은 나간 뒤에도 백그라운드 FPS 제한으로 계속 그려 1% 최저·끊김을 나쁘게 만듦). 나오자마자 끝내서
+#  잘라 낸 기록이 없어도(마지막 기록이 게임 창) 그 뒤 1초 안쪽은 끝내려고 나온 때라 뺌. 잘라야 했지만 남는 시간이 짧아 못 잘랐으면(측정 끝까지 2초 넘게 남음)
+#  안 뺌. 끝내려고 나간 때의 멈춤(end)도 이쪽. 끝내려고 나온 마지막 몇 초를 뺀 것과 같은 일이라 fps.exS(게임 창을 내려 둔 때로 뺀 시간)에는 안 넣음.
+#  사용률·온도는 1초 단위 평균이라 끝 1초가 섞여도 영향이 작아 그대로
+$tailLo = $(if ($null -ne $tCut -and $tCut -lt $Seconds -and $Seconds - $tCut -le 2) { [double]$tCut } else { $null })
+# 뺀 통계 계산: 빠른 계산(C#)이 되면 C#, 안 되면 PowerShell(어느 쪽으로 했는지도 돌려줌 - 진단 기록에 남김)
+function ExStats($eG, $lo, $hi, $ex, $kp) {
+  if ($pmCalc -eq 'cs') { try { return @{ s = [PcbPm]::StatsEx($eG.ft.ToArray(), $eG.ts.ToArray(), $tsAbs, $Seconds, $pmPre, $pmRel0, [double[]]@($lo), [double[]]@($hi), [double[]]@($ex), [double[]]@($kp), $eG.gbv.ToArray(), $eG.cbv.ToArray()); c = 'cs' } } catch {} }
+  return @{ s = (PmStatsPs $eG.ft.ToArray() $eG.ts.ToArray() $tsAbs $Seconds $pmPre $pmRel0 @($lo) @($hi) @($ex) @($kp) $eG.gbv.ToArray() $eG.cbv.ToArray()); c = 'ps' }
+}
+try {
+  if ($fps -and $pmSt -and $pmSt.useT -and $pick -and $byApp -and $gameIds.Count) {
+    # Alt+Tab 으로 본 멈춤(끝내려고 나간 때의 멈춤은 따로)·게임 멈춤으로 본 멈춤의 프레임이 끝난 시각
+    $exAt = @(); $exEnd = @(); $kpAt = @()
+    if ($cand) {
+      $exAt = @($cand | Where-Object { $_.aw -and -not $_.end } | ForEach-Object { [double]$_.x1 })
+      $exEnd = @($cand | Where-Object { $_.end } | ForEach-Object { [double]$_.x1 })
+      $kpAt = @($cand | Where-Object { -not $_.aw } | ForEach-Object { [double]$_.x1 })
+    }
+    $exMid = [bool]($awLo.Count -or $exAt.Count); $exTail = [bool]($null -ne $tailLo -or $exEnd.Count)
+    if ($exMid -or $exTail) {
+      $eG = $byApp[$pick]
+      $tLo = @(); $tHi = @(); if ($null -ne $tailLo) { $tLo = @($tailLo); $tHi = @([double]$Seconds) }
+      # 끝 구간만 뺀 통계(게임 창을 내려 둔 때로 뺀 시간을 셀 기준) → 다른 창 구간·Alt+Tab 멈춤까지 뺀 통계
+      $stT = $pmSt; $cT = $pmCalc; $stG = $null; $cG = $null
+      if ($exTail) { $r = ExStats $eG $tLo $tHi $exEnd $kpAt; $stT = $r.s; $cT = $r.c }
+      if ($exMid) { $r = ExStats $eG (@($awLo) + $tLo) (@($awHi) + $tHi) ($exAt + $exEnd) $kpAt; $stG = $r.s; $cG = $r.c }
+      $use = $null
+      if ($exMid -and $stG.n -ge 30 -and $stG.tot -ge 2000) { $use = 'mid' }
+      elseif ($exTail -and $stT.n -ge 30 -and $stT.tot -ge 2000) { $use = 'tail' }
+      $was = '전체 프레임으로는 {0}fps · {1}fps · {2}%' -f (R1 ($pmSt.n * 1000.0 / $pmSt.tot)), (R1 (1000.0 / ($pmSt.s1 / $pmSt.w1))), (R1 ($pmSt.stutMs * 100 / $pmSt.tot))
+      if ($use) {
+        $stU = $(if ($use -eq 'mid') { $stG } else { $stT }); $cU = $(if ($use -eq 'mid') { $cG } else { $cT })
+        $fG = FpsOf $stU
+        foreach ($k in @('frames', 'avg', 'low1', 'low01', 'p50ms', 'p99ms', 'maxms', 'stutters', 'stutterPerMin', 'stutterTimePct', 'below60Pct', 'smoothPct', 'roughPct', 'pauseS')) { $fps[$k] = $fG[$k] }
+        if ($fG.Contains('capFps')) { $fps.capFps = $fG.capFps } elseif ($fps.Contains('capFps')) { $fps.Remove('capFps') }
+        if ($use -eq 'mid') { $fps.exS = R1 ([math]::Max(0.0, ($stT.tot + $stT.gapMs) - ($stG.tot + $stG.gapMs)) / 1000) }
+        if ($present -and $null -ne $dispR -and $present.Contains('displayedFps')) { $present.displayedFps = R1 ($stU.n * 1000.0 / $stU.tot * $dispR) }
+        if ($stU.gbN -gt 0) { $gpuBusyRatio = R1 (($stU.gbS / $stU.gbN) / ($stU.tot / $stU.n) * 100) }
+        if ($stU.cbN -gt 0) { $cpuBusyRatio = R1 (($stU.cbS / $stU.cbN) / ($stU.tot / $stU.n) * 100) }
+      }
+      $res = $(if ($use) { ' → 평균 {0}fps · 1% 최저 {1}fps · 끊긴 시간 {2}% ({3}) · 계산 {4}' -f $fps.avg, $fps.low1, $fps.stutterTimePct, $was, $cU } else { '' })
+      if ($exTail) { Log ('끝내려고 게임에서 나온 때 뺀 FPS: 마지막 게임 창 기록 {0}초 뒤 · 끝내려고 나간 때 멈춤 {1}개 · 뺀 프레임 {2}개({3}초){4}' -f $tCut, $exEnd.Count, ($pmSt.n - $stT.n), (R1 ([math]::Max(0.0, ($pmSt.tot + $pmSt.gapMs) - ($stT.tot + $stT.gapMs)) / 1000)), $(if ($use -eq 'tail') { $res } else { '' })) }
+      if ($exMid) {
+        if ($use -eq 'mid') { Log ('게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 {0}개 · Alt+Tab 멈춤 {1}개 · 뺀 프레임 {2}개({3}초){4}' -f $awLo.Count, $exAt.Count, ($stT.n - $stG.n), $fps.exS, $res) }
+        else { Log ('게임 창을 내려 둔 때 뺀 FPS: 남는 게임 프레임이 너무 적어(프레임 {0}개) {1} · 계산 {2}' -f $stG.n, $(if ($use) { '끝내려고 나온 때만 빼고 계산' } else { '전체 프레임으로 계산' }), $cG) }
+      }
+    }
+  }
+} catch { Log ('게임 창을 내려 둔 때 뺀 FPS 계산 실패: ' + $_.Exception.Message) }
+# CPU·그래픽 사용률, 그래픽 온도·전력·메모리 클럭 평균, 그래픽 클럭 처음·끝, 클럭 제한 시간도 게임 창이 맨 앞이던 때만으로(병목 판정도 이 값.
+#  CPU 클럭 처음·끝도 아래에서 같은 기록으로 - 뺀 1초 기록 번호 $tlDrop):
+#  1초마다 기록은 그 앞 1초쯤을 잰 값이라 다른 창 구간의 양 끝 기록(앞뒤 게임 창 기록)까지, nvidia-smi 줄은 측정 시작과 시각이 1초 안쪽으로
+#  어긋날 수 있어 앞뒤 1초를 더 뺌. 최고값·그래프는 전체 그대로. 남는 기록이 5개 아래면 전체로.
+#  usageExS: 이렇게 계산했다는 표시이자 뺀 1초마다 기록 수, usageExK: 그렇게 다시 낸 것(gu 그래픽 사용률, tmp·pw 그래픽 온도·전력 평균,
+#  gclk 그래픽 클럭 처음·끝, rsn 클럭 제한 시간, 아래 cclk CPU 클럭 처음·끝 - 결과 창·웹 앱 안내가 다시 낸 것만 말하게)
+$cpuAvgU = Avg $cpuA; $coreAvgU = Avg $coreA; $usageExS = $null; $tlDrop = @{}; $rsnU = $false; $usageExK = New-Object System.Collections.Generic.List[string]
+try {
+  if ($awLo.Count) {
+    $tlK = New-Object System.Collections.ArrayList; $nvK = New-Object System.Collections.Generic.List[int]
+    for ($ti = 0; $ti -lt $tl.Count; $ti++) { $sk = $tl[$ti]; $x = [double]$sk.t; $hit = $false; for ($w = 0; $w -lt $awLo.Count; $w++) { if ($x -ge $awLo[$w] -and $x -le $awHi[$w]) { $hit = $true; break } }; if ($hit) { $tlDrop[$ti] = $true } else { [void]$tlK.Add($sk) } }
+    for ($rw = 0; $rw -lt $nvT.Count; $rw++) { $hit = $false; for ($w = 0; $w -lt $awLo.Count; $w++) { if ($rw -gt $awLo[$w] - 1 -and $rw -lt $awHi[$w] + 1) { $hit = $true; break } }; if (-not $hit) { $nvK.Add($rw) } }
+    $tlKn = @($tlK | Where-Object { $null -ne $_.cpu -or $null -ne $_.core -or $null -ne $_.gpu }).Count
+    if ($tlKn -ge 5 -and (-not $gpuUseNv -or $nvK.Count -ge 5)) {
+      $was = 'CPU {0}% · 바쁜 코어 {1}% · 그래픽 {2}% · 전력 {3}W' -f (LogV $cpuAvgU), (LogV $coreAvgU), (LogV $gpu.utilAvg), (LogV $gpu.powerAvg)
+      # 새 값을 모두 구한 뒤에 바꿈(중간에 실패하면 전체 값 그대로)
+      $u = [ordered]@{}
+      $u.utilAvg = $(if ($gpuUseNv) { Avg @($nvK | ForEach-Object { $nvU[$_] }) } else { Avg @($tlK | ForEach-Object { $_.gpu }) })
+      if ($nvK.Count -ge 5) {
+        if ($null -ne $gpu.tempAvg) { $u.tempAvg = Avg @($nvK | ForEach-Object { $nvT[$_] }) }
+        if ($null -ne $gpu.powerAvg) { $u.powerAvg = Avg @($nvK | ForEach-Object { $nvP[$_] }) }
+        if ($null -ne $gpu.vramUsedAvg -and $nvM.Count -eq $nvT.Count) { $v = Avg @($nvK | ForEach-Object { $nvM[$_] }); if ($null -ne $v) { $u.vramUsedAvg = [int]$v } }
+        if ($null -ne $gpu.memClockAvg -and $nvMc.Count -eq $nvT.Count) { $v = Avg @($nvK | ForEach-Object { $nvMc[$_] }); if ($null -ne $v) { $u.memClockAvg = [int]$v } }
+        if ($null -ne $gpu.clockStart) {
+          $kC = @($nvK | ForEach-Object { $nvC[$_] })
+          if ($kC.Count -ge 6) { $th = [math]::Max(1, [int][math]::Floor($kC.Count / 3)); $u.clockStart = Avg ($kC[0..($th - 1)]); $u.clockEnd = Avg ($kC[($kC.Count - $th)..($kC.Count - 1)]) }
+        }
+        if ($null -ne $gpu.powerCapPct -and $nvR.Count -eq $nvT.Count) {
+          $kR = @($nvK | ForEach-Object { $nvR[$_] } | Where-Object { $null -ne $_ })
+          if ($kR.Count) {
+            $u.powerCapPct = R1 (@($kR | Where-Object { ($_ -band 0x4) -ne 0 }).Count * 100.0 / $kR.Count)
+            $u.thermalPct = R1 (@($kR | Where-Object { ($_ -band 0x60) -ne 0 }).Count * 100.0 / $kR.Count)
+            $u.hwSlowPct = R1 (@($kR | Where-Object { ($_ -band 0x88) -ne 0 }).Count * 100.0 / $kR.Count)
+          }
+        }
+      }
+      $cpuU = Avg @($tlK | ForEach-Object { $_.cpu }); $coreU = Avg @($tlK | ForEach-Object { $_.core })
+      foreach ($k in @($u.Keys)) { if ($null -ne $u[$k]) { $gpu[$k] = $u[$k] } }
+      $rsnU = $null -ne $u.powerCapPct
+      # 그래픽 클럭 처음·끝을 다시 내지 못하면(남는 nvidia-smi 줄이 적음) 전체 값에는 다른 창 때 쉬던 클럭이 섞여 발열 판정을 잘못 낼 수 있어 뺌(CPU 클럭 처음·끝과 같게)
+      if ($null -ne $u.utilAvg) { $usageExK.Add('gu') }
+      if ($null -ne $u.tempAvg) { $usageExK.Add('tmp') }; if ($null -ne $u.powerAvg) { $usageExK.Add('pw') }
+      if ($null -ne $u.clockStart) { $usageExK.Add('gclk') } elseif ($null -ne $gpu.clockStart) { $gpu.Remove('clockStart'); $gpu.Remove('clockEnd') }
+      if ($rsnU) { $usageExK.Add('rsn') }
+      if ($null -ne $cpuU) { $cpuAvgU = $cpuU }; if ($null -ne $coreU) { $coreAvgU = $coreU }
+      $usageExS = $tl.Count - $tlK.Count
+      Log ('게임 창을 내려 둔 때 뺀 사용률: 1초마다 기록 {0}개 중 {1}개 · nvidia-smi {2}줄 중 {3}줄 뺌 → CPU {4}% · 바쁜 코어 {5}% · 그래픽 {6}% · 전력 {7}W (전체로는 {8})' -f $tl.Count, $usageExS, $nvT.Count, ($nvT.Count - $nvK.Count), (LogV $cpuAvgU), (LogV $coreAvgU), (LogV $gpu.utilAvg), (LogV $gpu.powerAvg), $was)
+    } else { Log ('게임 창을 내려 둔 때 뺀 사용률: 남는 기록이 너무 적어(1초마다 기록 {0}개 · nvidia-smi {1}줄) 전체로 계산' -f $tlKn, $nvK.Count) }
+  }
+} catch { $cpuAvgU = Avg $cpuA; $coreAvgU = Avg $coreA; $usageExS = $null; $tlDrop = @{}; $rsnU = $false; $usageExK.Clear(); Log ('게임 창을 내려 둔 때 뺀 사용률 계산 실패: ' + $_.Exception.Message) }
 $verd = New-Object System.Collections.ArrayList
 $bottle = '판단 어려움'
-$gu = $gpu.utilAvg; $ca = Avg $coreA
+$gu = $gpu.utilAvg; $ca = $coreAvgU
 # 게임 자체·드라이버 FPS 제한(서든 200 등)에 붙어 있는지 (웹 앱 판정과 같은 기준, 그래픽이 꽉 차지 않았을 때):
 #  흔한 상한값·모니터 주사율·리플렉스/G-SYNC 자동 제한(주사율 - 주사율²/3600: 144Hz→138) ±2.5fps,
-#  목록에 없는 값(117·141 등)이라도 프레임 시간이 거의 일정하면 그 값(GPU Busy 85% 이상이면 그래픽 한계일 수 있어 뺌)
+#  목록에 없는 값(117·141 등)이라도 프레임 시간이 거의 일정하면 그 값(둘 다 GPU Busy 90% 이상이면 그래픽 한계일 수 있어 뺌 - 그래픽 병목 기준과 같게,
+#  85~90% 는 그래픽에 여유가 있어 제한으로 봄)
 # 제한기의 대기 시간은 CPU 사용률·CPU Busy 로 잡혀 CPU 병목처럼 보이므로 제한을 CPU 보다 먼저 봄
 $capAt = $null
-if ($fps -and $fps.avg -and -not ($null -ne $gu -and $gu -ge 90)) {
+if ($fps -and $fps.avg -and -not ($null -ne $gu -and $gu -ge 90) -and -not ($null -ne $gpuBusyRatio -and $gpuBusyRatio -ge 90)) {
   $capList = @(60, 75, 100, 120, 144, 165, 200, 240, 300, $hz); if ($hz -gt 60) { $capList += [int][math]::Round($hz - $hz * $hz / 3600) }
   foreach ($c in $capList) { if ($c -and [math]::Abs($fps.avg - $c) -lt 2.5) { $capAt = $c; break } }
-  if (-not $capAt -and $fps.capFps -and -not ($null -ne $gpuBusyRatio -and $gpuBusyRatio -ge 85)) { $capAt = $fps.capFps }
+  if (-not $capAt -and $fps.capFps -and -not ($null -ne $gpuBusyRatio -and $gpuBusyRatio -ge 90)) { $capAt = $fps.capFps }
 }
 if ($null -ne $gu) {
   if ($gu -ge 90) { $bottle = '그래픽' }
@@ -1836,17 +2037,27 @@ if ($present) {
   if ($present.vsync -and $fps -and $hz -and $fps.avg -lt $hz * 0.9) { [void]$verd.Add('수직 동기화(V-Sync) 켜짐 + FPS가 주사율보다 낮음 - 프레임이 반토막으로 떨어지거나 입력 지연이 커질 수 있어요. 게임·드라이버에서 끄세요') }
   if ($null -ne $present.droppedPct -and $present.droppedPct -ge 10 -and $fps -and $hz -and $fps.avg -lt $hz) { [void]$verd.Add(('화면에 못 나간 프레임 {0}% (FPS가 주사율보다 낮은데도) - 창 모드·수직 동기화·오버레이 프로그램 확인' -f $present.droppedPct)) }
 }
-if ($null -ne $awayS -and $awayS -ge 3) { [void]$verd.Add(('측정 중 {0}초 동안 게임 창이 맨 앞에 없었어요(Alt+Tab·다른 창) - 그동안 FPS·사용률이 낮게 기록됐을 수 있어요. 측정 중에는 게임만 하세요' -f $awayS)) }
+$uW = $(if ($usageExK -contains 'pw') { '사용률·전력' } else { '사용률' })  # 게임 창이 맨 앞이던 때만으로 다시 낸 것(전력은 nvidia-smi 전력 값이 있고 줄이 남을 때만)
+if ($null -ne $awayS -and $awayS -ge 3) { [void]$verd.Add(('측정 중 {0}초 동안 게임 창이 맨 앞에 없었어요(Alt+Tab·다른 창) - {1}. 측정 중에는 게임만 하세요' -f $awayS, $(if ($fps -and $null -ne $fps.exS -and $null -ne $usageExS) { 'FPS·1% 최저·끊김·' + $uW + '은 그 시간을 빼고 계산했어요(그래프에는 그대로 나와요)' } elseif ($fps -and $null -ne $fps.exS) { 'FPS·1% 최저·끊김은 그 시간을 빼고 계산했지만 사용률·온도에는 섞였을 수 있어요' } elseif ($null -ne $usageExS) { $(if ($fps) { $uW + '은 그 시간을 빼고 계산했지만 FPS는 낮게 기록됐을 수 있어요' } else { $uW + '은 그 시간을 빼고 계산했어요' }) } else { '그동안 FPS·사용률이 낮게 기록됐을 수 있어요' }))) }
 if ($latency -and $latency.med -ge 50) { [void]$verd.Add(('입력 지연(마우스·키보드→화면) 중간 {0}ms - 게임 옵션의 저지연 모드(엔비디아 리플렉스 등)·전체 화면·수직 동기화 끄기 확인' -f $latency.med)) }
 if ($gpu.tempMax -ge 85) { [void]$verd.Add(('그래픽카드 최고 {0}°C - 먼지 청소·팬 확인' -f $gpu.tempMax)) }
 if ($gpu.clockStart -and $gpu.clockEnd -and $gpu.clockEnd -lt $gpu.clockStart * 0.9 -and $gpu.tempMax -ge 80) { [void]$verd.Add(('그래픽 클럭이 {0}→{1}MHz로 떨어짐 - 발열로 성능 저하(스로틀링) 의심' -f $gpu.clockStart, $gpu.clockEnd)) }
-# CPU 클럭: 처음(4~18초)과 마지막 1/3 비교. 28초쯤부터 크게 떨어지면 PL1(장기 전력) 제한이나 발열 의심
+# CPU 클럭: 처음(4~18초)과 마지막 1/3 비교. 28초쯤부터 크게 떨어지면 PL1(장기 전력) 제한이나 발열 의심.
+#  사용률을 게임 창이 맨 앞이던 때만으로 계산했으면 클럭도 그 기록만으로(다른 창을 보던 동안은 CPU 가 쉬어 클럭이 낮아 떨어진 것처럼 보임 - 그래프는 전체).
+#  drop: 뺄 1초 기록 번호. 클럭을 잰 기록이 30개 아래거나 처음·끝 칸 중 하나가 비면 아무것도 안 돌려줌, 아니면 처음·끝 두 값
+function ClkEnds($clkA, $drop) {
+  $v = @($clkA)
+  if ($drop -and $drop.Count) { $cl = New-Object System.Collections.ArrayList; for ($ci = 0; $ci -lt $v.Count; $ci++) { if (-not $drop.ContainsKey($ci)) { [void]$cl.Add($v[$ci]) } }; $v = @($cl) }
+  if (@($v | Where-Object { $_ -gt 0 }).Count -lt 30) { return }
+  $a = Avg ($v[4..17] | Where-Object { $_ -gt 0 }); $b = Avg ($v[([int]($v.Count * 2 / 3))..($v.Count - 1)] | Where-Object { $_ -gt 0 })
+  if ($null -eq $a -or $null -eq $b) { return }
+  return @($a, $b)
+}
 $clkA = @($tl | ForEach-Object { $_.clk }); $clkStart = $null; $clkEnd = $null
-$clkOk = @($clkA | Where-Object { $_ -gt 0 })
-if ($clkOk.Count -ge 30) {
-  $clkStart = Avg ($clkA[4..17] | Where-Object { $_ -gt 0 })
-  $clkEnd = Avg ($clkA[([int]($clkA.Count * 2 / 3))..($clkA.Count - 1)] | Where-Object { $_ -gt 0 })
-  if ($clkStart -and $clkEnd -and $clkEnd -lt $clkStart * 0.85 -and (Avg $coreA) -ge 50) { [void]$verd.Add(('게임 중 CPU 클럭이 {0}→{1}MHz로 떨어짐 - 전원 제한(PL1: K 없는 인텔은 65W로 묶이는 경우 많음)이나 CPU 발열 확인' -f $clkStart, $clkEnd)) }
+$ce = @(ClkEnds $clkA $(if ($null -ne $usageExS) { $tlDrop } else { $null }))
+if ($ce.Count -eq 2) {
+  $clkStart = $ce[0]; $clkEnd = $ce[1]; if ($null -ne $usageExS) { $usageExK.Add('cclk') }
+  if ($clkEnd -lt $clkStart * 0.85 -and $coreAvgU -ge 50) { [void]$verd.Add(('게임 중 CPU 클럭이 {0}→{1}MHz로 떨어짐 - 전원 제한(PL1: K 없는 인텔은 65W로 묶이는 경우 많음)이나 CPU 발열 확인' -f $clkStart, $clkEnd)) }
 }
 # nvidia-smi 판정: 발열·하드웨어 감속·VRAM 부족·PCIe 레인 부족
 if ($gpu.thermalPct -ge 10) { [void]$verd.Add(('그래픽카드가 발열로 클럭을 낮춘 시간 {0}% - 먼지 청소·팬·서멀 확인' -f $gpu.thermalPct)) }
@@ -1918,7 +2129,7 @@ $result = [ordered]@{
   cpuName = $cpuName; gpuName = $gpuName; ramGB = $ramGB; hz = $hz; resW = $resW; resH = $resH; hzMax = $hzTop; hzMaxAny = $hzMaxAny; hzDesk = $hzDesk; deskW = $deskW; deskH = $deskH
   bg = [object[]]$bgList; bgCpu = $bgCpu
   fps = $fps; gpuBusyPct = $gpuBusyRatio; cpuBusyPct = $cpuBusyRatio; present = $present; latency = $latency; bottleneck = $bottle
-  cpu = [ordered]@{ avg = (Avg $cpuA); max = (Mx $cpuA); coreAvg = (Avg $coreA); coreMax = (Mx $coreA); clockStart = $clkStart; clockEnd = $clkEnd }
+  cpu = [ordered]@{ avg = $cpuAvgU; max = (Mx $cpuA); coreAvg = $coreAvgU; coreMax = (Mx $coreA); clockStart = $clkStart; clockEnd = $clkEnd }
   gpu = $gpu; mem = [ordered]@{ avg = (Avg $memA); max = (Mx $memA) }; ping = $ping
   tl = [ordered]@{ vram = [object[]](TlDown $nvM 'avg'); power = [object[]](TlDown $nvP 'avg'); clk = [object[]](TlDown $clkA 'avg'); fps = [object[]](TlDown $fpsTl 'avg'); ftMax = [object[]](TlDown $ftMaxTl 'max'); cpu = [object[]](TlDown $cpuA 'avg'); core = [object[]](TlDown $coreA 'avg'); gpu = [object[]](TlDown $gpuUse 'avg'); temp = [object[]](TlDown $nvT 'avg'); mem = [object[]](TlDown $memA 'avg'); gw = [object[]](TlDown @($tl | ForEach-Object { $_.gw }) 'ping'); ext = [object[]](TlDown @($tl | ForEach-Object { $_.ext }) 'ping') }
   verdicts = [object[]]$verd
@@ -1926,6 +2137,8 @@ $result = [ordered]@{
 # tlStep: 시간별 그래프 한 칸이 몇 초인지(1초면 생략), until: 멈출 때까지 측정, trimS: 끝내려고 게임에서 나온 마지막 몇 초를 뺀 것
 if ($tlStep -gt 1) { $result.tlStep = $tlStep }
 if ($untilStop) { $result.until = $true; if ($trimS) { $result.trimS = $trimS } }
+# usageExS: CPU·그래픽 사용률·온도·전력 평균을 게임 창이 맨 앞이던 때만으로 계산했을 때 뺀 1초마다 기록 수, usageExK: 그렇게 다시 낸 것(사용률 계산 참고)
+if ($null -ne $usageExS) { $result.usageExS = $usageExS; $result.usageExK = [object[]]$usageExK }
 # disk: 저장 장치 응답(ms, 가장 느린 디스크) 평균·최고, tl.disk: 1초마다(묶으면 그 구간 최고). frz: 멈춤 기록(FPS 를 쟀을 때만, 없으면 빈 목록),
 # frzN: 0.2초 넘게 멈춘 횟수 전체, frzAwN: 그중 게임 창을 내려서 멈춘 것, frz1N·frz1Ms: 1초 넘게 멈춘 것 중 Alt+Tab 이 아닌 것의 횟수·가장 긴 ms(1초 넘는 멈춤이 있을 때).
 # ev: 측정 중 윈도우 이벤트(못 읽었으면 없음), evN: 종류별 횟수, evErr: 이벤트 로그를 못 읽었거나 일부만 읽음
@@ -1944,6 +2157,7 @@ if ($fps) {
   Say ('  평균 {0}fps · 1% 최저 {1}fps · 0.1% 최저 {2}fps' -f $fps.avg, $fps.low1, $fps.low01) Green
   Say ('  프레임 시간 중간 {0}ms · 상위 1% {1}ms · 최대 {2}ms · 끊김 {3}회 (끊긴 시간 {4}%)' -f $fps.p50ms, $fps.p99ms, $fps.maxms, $fps.stutters, $fps.stutterTimePct)
   Say ('  프레임 고르기: 부드러움(앞 프레임과 2ms 미만 차이) {0}% · 덜컥거림(8ms 이상) {1}% · 60fps 아래로 떨어진 시간 {2}%' -f $fps.smoothPct, $fps.roughPct, $fps.below60Pct)
+  if ($fps.exS -gt 0) { Say ('  게임 창을 내려 둔(Alt+Tab) 때를 앞뒤로 넉넉히 잡아 {0}초는 FPS·1% 최저·끊김 계산에서 뺐어요(멈춘 횟수·그래프는 그대로)' -f $fps.exS) }
   if ($fps.freezeN) { $px = ''; if ($fps.pauseS -gt 0) { $px = (' (5초 넘게 멈춘 {0}초는 FPS 계산에서 뺌)' -f $fps.pauseS) }; Say ('  화면 멈춤(1초 이상) {0}번 · 가장 길게 {1}초{2}' -f $fps.freezeN, (R1 ($fps.freezeMaxMs / 1000)), $px) Yellow }
   if ($present) {
     $vs = '알 수 없음'; if ($null -ne $present.vsync) { $vs = $(if ($present.vsync) { '켜짐' } else { '꺼짐' }) }
@@ -1965,12 +2179,12 @@ if ($frzList.Count) {
 if ($awayS) { Say ('  게임 창이 맨 앞에 없던 시간: {0}초 / {1}초' -f $awayS, $Seconds) }
 if ($trimS) { Say ('  끝내려고 게임에서 나온 마지막 {0}초는 빼고 계산했어요' -f $trimS) }
 if ($clkStart) { Say ('  CPU 실제 클럭: 처음 {0}MHz → 끝 {1}MHz' -f $clkStart, $clkEnd) }
-Say ('  CPU 평균 {0}% (가장 바쁜 코어 평균 {1}%) · 그래픽 평균 {2}% · 메모리 최고 {3}%' -f $result.cpu.avg, $result.cpu.coreAvg, $gpu.utilAvg, $result.mem.max)
+Say ('  CPU 평균 {0}% (가장 바쁜 코어 평균 {1}%) · 그래픽 평균 {2}% · 메모리 최고 {3}%{4}' -f $result.cpu.avg, $result.cpu.coreAvg, $gpu.utilAvg, $result.mem.max, $(if ($null -ne $usageExS) { ' (평균은 게임 창이 맨 앞이던 때만)' } else { '' }))
 if ($result.disk) { Say ('  저장 장치 응답(읽기·쓰기 한 번, 가장 느린 디스크): 평균 {0}ms · 최고 {1}ms' -f $result.disk.latAvg, $result.disk.latMax) }
 if ($gpu.tempMax) { Say ('  그래픽 온도 평균 {0}°C · 최고 {1}°C' -f $gpu.tempAvg, $gpu.tempMax) }
 if ($gpu.powerAvg) { $pl = ''; if ($gpu.powerLimit) { $pl = (' / 한도 {0}W' -f $gpu.powerLimit) }; Say ('  그래픽 전력 평균 {0}W · 최고 {1}W{2}' -f $gpu.powerAvg, $gpu.powerMax, $pl) }
 if ($gpu.vramUsedMax) { $vt = ''; if ($gpu.vramTotal) { $vt = (' / {0}MB' -f $gpu.vramTotal) }; Say ('  그래픽 메모리(VRAM) 최대 {0}MB{1}' -f $gpu.vramUsedMax, $vt) }
-if ($null -ne $gpu.powerCapPct) { Say ('  클럭 제한: 전력 한도 {0}% · 발열 {1}% · 하드웨어 감속 {2}% (측정 시간 중)' -f $gpu.powerCapPct, $gpu.thermalPct, $gpu.hwSlowPct) }
+if ($null -ne $gpu.powerCapPct) { Say ('  클럭 제한: 전력 한도 {0}% · 발열 {1}% · 하드웨어 감속 {2}% ({3})' -f $gpu.powerCapPct, $gpu.thermalPct, $gpu.hwSlowPct, $(if ($rsnU) { '게임 창이 맨 앞이던 때 중' } else { '측정 시간 중' })) }
 if ($gpu.pcieWidth) { Say ('  PCIe: Gen{0} x{1} (최대 Gen{2} x{3}) · 드라이버 {4}' -f $gpu.pcieGen, $gpu.pcieWidth, $gpu.pcieGenMax, $gpu.pcieWidthMax, $gpu.driver) }
 function PingLine($label, $o) {
   if (-not $o) { return }

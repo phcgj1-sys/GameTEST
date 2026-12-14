@@ -217,6 +217,9 @@ if scen in ('lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink'):
     mode, sync, tear, fps, gpu_share, cpu_share, jit = 'Hardware: Independent Flip', 1, 0, 60.0, 0.40, 0.35, 0.1
     if scen == 'desk60':
         mode = 'Composed: Flip'
+# 아래 시각은 모두 측정 시작(run-sim 이 GTSIM_T0 파일에 남긴 Stopwatch 값)부터 셈 - 이 가짜 PresentMon 이 켜진 때부터 세면
+#  동시 실행이 많을 때 측정 시작이 5초 넘게 늦어져(시작 전 대기·준비) 5초 끊김이 측정 전에 지나가 버림(basic 끊김 2번).
+#  GTSIM_T0 가 없으면(계산 비교) 켜진 때부터
 stutter_at = {5.0, 10.0, 15.0} if scen in ('basic', 'legacy', 'pm19') else set()  # 120ms 끊김 3번
 long_at, long_ms = {'pause': (8.0, 7000.0), 'hitch': (8.0, 1500.0)}.get(scen, (None, 0.0))
 # longfreeze: 8초에 6초 동안 게임 프레임이 아예 없음(진짜 PresentMon 은 4초 넘게 안 그린 창을 지웠다가 다시 잡아
@@ -236,47 +239,72 @@ if scen == 'frzmany':
 # away: 2.6초부터 4.9초 멈춤 - 게임 창을 내려 둔(2.6~5.6초) 동안 화면을 안 그리다가 돌아오고 1.9초 뒤 첫 프레임(run-sim 의 FgPid 참고)
 if scen == 'away':
     frz_at = [(2.6, 4900.0)]
-# legacy·pm19·pm20: 측정 시작부터 6.8초에 1.5초 멈춤(옛 PresentMon 시각을 측정 시작에 맞추는지 봄)
+# awaybg: 테두리 없는 창 게임 - 게임 창을 내려 둔(2.6~8.6초) 동안 멈추지 않고 백그라운드 FPS 제한으로 20fps 로 계속 그림(run-sim 의 FgPid 참고)
+bg_win = (2.6, 8.6) if scen == 'awaybg' else None
+#  20프레임마다 하나는 화면에 못 나감(5% - 판정 기준 10% 아래): 점검 프로그램은 화면에 나간 FPS 를 뺀 평균 × 화면에 나간 비율(0.95)로 다시 내야 함
+if scen == 'awaybg':
+    drop_every = 20
+# legacy·pm19·pm20: 측정 시작부터 6.4초에 1.5초 멈춤(옛 PresentMon 시각을 측정 시작에 맞추는지 봄).
+#  측정 시작(GTSIM_T0)은 run-sim 이 첫 게임 창 기록 때 남겨 실제 측정 시작보다 조금 늦음(부하가 크면 0.2초 넘게) - 6초 칸 안에 0.6초 여유
 if scen in ('legacy', 'pm19', 'pm20'):
-    frz_at = [(6.8, 1500.0)]
+    frz_at = [(6.4, 1500.0)]
 # untilstop: 끝내려고 나가기 직전 0.3초 멈춤 - run-sim 이 게임 창이 맨 앞이던 마지막 기록(24번째) 때 GTSIM_TEND 파일에 남긴 Stopwatch 값의 0.15초 뒤
-#  (그 뒤로 게임 창 기록이 없어 끝내려고 나간 때(Alt+Tab)로 봐야 함)
-tend_f = os.environ.get('GTSIM_TEND') if scen == 'untilstop' else None
-tend = None; tend_try = 0.0
+#  (그 뒤로 게임 창 기록이 없어 끝내려고 나간 때(Alt+Tab)로 봐야 함). 그 뒤로는 테두리 없는 창 게임처럼 백그라운드 FPS 제한 20fps 로 계속 그림
+#  (점검 프로그램은 마지막 게임 창 기록 뒤 측정 끝까지의 프레임을 빼야 1% 최저·끊김이 안 나빠짐).
+# untilquick: 게임 창이 맨 앞인 채로 곧바로 끝냄 - 마지막 기록(28번째) 0.15초 뒤부터 멈춤 없이 바로 백그라운드 20fps
+# 백그라운드 20fps 프레임(awaybg·끝내려고 나간 뒤)은 대기를 게임 안에서 해서 CPU 작업이 프레임 시간의 95%(그래픽 작업은 보통 프레임만큼):
+#  남기면 프레임 시간 중 CPU 작업 비율이 부풀음(점검 프로그램은 FPS 를 계산한 프레임만으로 비율을 내야 함)
+tend_f = os.environ.get('GTSIM_TEND') if scen in ('untilstop', 'untilquick') else None
+tend = None; tend_try = 0.0; tail_bg = False
 m0 = None; m0_try = 0.0
+# 측정 시작 파일이 없으면(계산 비교 - 측정 없이 CSV 만 바로 씀) 이 가짜 PresentMon 이 켜진 때부터 셈
+if not os.environ.get('GTSIM_T0'):
+    m0 = 0.0
 done_st = set()
 while st < secs and not stopping[0]:
     if hpid and game_on and time.time() >= chk_next:
         game_on = alive(gpid); chk_next = time.time() + 0.1
     if game_on:
         ft = 1000.0 / fps + random.uniform(-jit, jit)
-        for s in stutter_at:
-            if s not in done_st and st >= s:
-                ft = 120.0; done_st.add(s)
-        if long_at is not None and st >= long_at:
-            ft = long_ms; long_at = None
-        if hide_at is not None and st >= hide_at:
-            st += 6.0; hide_at = None
-        if frz_at and m0 is None and time.time() >= m0_try:
+        bgf = False
+        if (frz_at or bg_win or stutter_at or long_at is not None or hide_at is not None) and m0 is None and time.time() >= m0_try:
             try:
                 m0 = (int(open(os.environ['GTSIM_T0']).read().strip()) - q0) / 1e9
             except Exception:
                 m0_try = time.time() + 0.05
+        for s in stutter_at:
+            if s not in done_st and m0 is not None and st >= m0 + s:
+                ft = 120.0; done_st.add(s)
+        if long_at is not None and m0 is not None and st >= m0 + long_at:
+            ft = long_ms; long_at = None
+        if hide_at is not None and m0 is not None and st >= m0 + hide_at:
+            st += 6.0; hide_at = None
         if frz_at and m0 is not None and st >= m0 + frz_at[0][0]:
             ft = frz_at.pop(0)[1]
+        if bg_win and m0 is not None and m0 + bg_win[0] <= st < m0 + bg_win[1]:
+            ft = 50.0 + random.uniform(-0.5, 0.5); bgf = True
         if tend_f and tend is None and time.time() >= tend_try:
             try:
                 tend = (int(open(tend_f).read().strip()) - q0) / 1e9
             except Exception:
                 tend_try = time.time() + 0.05
         if tend is not None and st >= tend + 0.15:
-            ft = 300.0; tend = None; tend_f = None
+            if scen == 'untilquick':
+                ft = 50.0 + random.uniform(-0.5, 0.5); bgf = True
+            else:
+                ft = 300.0
+            tend = None; tend_f = None; tail_bg = True
+        elif tail_bg:
+            ft = 50.0 + random.uniform(-0.5, 0.5); bgf = True
         st += ft / 1000.0
         i += 1
         dropped = (drop_every and i % drop_every == 0) or (pm20 and i % 5 == 0)
         disp = 'NA' if dropped else '%.4f' % ft
         lat = 'NA' if i % 5 else '%.4f' % (lat_base + random.uniform(-3, 3))
-        gb = ft * gpu_share; cb = ft * cpu_share
+        # away·awaybg·untilstop: 게임 창을 내려 둔 동안의 긴 프레임(멈춤·백그라운드 20fps)도 그래픽·CPU 가 한 일은 보통 프레임만큼
+        #  (프레임 시간 중 작업 비율을 낮춤 - 점검 프로그램은 그 프레임을 뺀 평균 프레임 시간으로 비율을 내야 함)
+        bft = 1000.0 / fps if scen in ('away', 'awaybg', 'untilstop', 'untilquick') and ft > 2.5 * 1000.0 / fps else ft
+        gb = bft * gpu_share; cb = ft * 0.95 if bgf else bft * cpu_share
         if old1:
             W(old_row('TslGame.exe', gpid, '0x00000221ABCD0000', st, ft, dropped, sync, tear, mode))
         elif pm20:

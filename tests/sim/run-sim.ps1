@@ -2,14 +2,17 @@
 # 가짜로 바꾸고 game-test.ps1 전체를 콘솔 모드로 끝까지 실행해 결과 코드(JSON)를 꺼내요.
 # 가짜 PresentMon(fakepm.py)·nvidia-smi(fake-nvidia-smi.py)·clip(fake-clip.sh)이 실제 시간에 맞춰 기록해요.
 # 사용: pwsh -NoProfile -File tests/sim/run-sim.ps1 -Scenario basic -Seconds 20 [-Out 결과.json]
-# 시나리오: basic copyvsync pause hitch longfreeze capped away legacy pm19 pm20 lowhz hzaway desk60 stretch qhdlink bgload procfail nogame untilstop gameexit freezelog frzmany noadmin nopm pmfail pmexit nonv dup (check-sim.ps1 참고)
+# 시나리오: basic copyvsync pause hitch longfreeze capped away awaybg legacy pm19 pm20 lowhz hzaway desk60 stretch qhdlink bgload procfail nogame untilstop untilquick gameexit freezelog frzmany noadmin nopm pmfail pmexit nonv dup (check-sim.ps1 참고)
 # basic: 지난 실행의 진단 기록이 있는 상태(-prev 로 밀려나야 함)·공유 폴더(-Share) 사용(결과 파일·진단 기록 사본)
 # untilstop: 멈출 때까지 측정(-UntilStop) - 28초째에 Enter, 그 전 4초는 끝내려고 이 창으로 나와 있음(나가기 직전 0.3초 멈춤 = 끝내려고 나간 때),
 #  시간별 그래프는 10칸 이하로 묶음(PCB_TL_MAX). CPU 는 1초마다 40·50·60% 를 돌아가며(3초씩 묶은 칸의 평균은 50%)
+# untilquick: 멈출 때까지 측정 - 게임 창이 맨 앞인 채로 28번째 기록 뒤 곧바로 Enter(끝에 다른 창 기록이 없어 잘라 낼 것이 없음). 가짜 PresentMon 은
+#  그 기록 0.15초 뒤부터 멈춤 없이 백그라운드 20fps(끝내려고 나간 때) → 잘라 낸 기록이 없어도 마지막 게임 창 기록 뒤의 프레임은 빼야 함
 # gameexit: 멈출 때까지 측정 중 게임이 먼저 꺼짐 - 21번째 기록 뒤에 게임 프로세스가 끝나고 런처(꺼지지 않는 프로세스, 그래픽 30%·4fps)가 맨 앞,
 #  26번째 초에 Enter. 꺼진 게임을 측정 중 적어 둔 이름으로 찾고(런처를 게임으로 잡지 않음) 런처를 보던 마지막 5초는 빼야 함
 # legacy·pm19·pm20: 옛 PresentMon 1.3(결과 파일·PresentMon 시작부터 초 시각)·1.9(표준 출력 UTF-8·QPCTime)·2.0(열 이름이 다름·화면에 못 나간
-#  프레임은 DisplayedTime 0) - 셋 다 측정 시작부터 6.8초에 1.5초 멈춤
+#  프레임은 DisplayedTime 0) - 셋 다 측정 시작부터 6.4초에 1.5초 멈춤
+# awaybg: 테두리 없는 창 게임 - 2.6~8.6초에 다른 창이 맨 앞, 게임은 그동안 멈추지 않고 20fps(백그라운드 FPS 제한)로 계속 그림(그 프레임은 FPS 계산에서 빠져야 함)
 # away: 2.6~5.6초·13.6~15.6초에 게임 창을 내려 둠(Alt+Tab) - 앞의 것 동안 게임이 화면을 안 그려 2.6초부터 4.9초 멈춤(돌아오고 1.9초 뒤 첫 프레임)
 # freezelog: 멈춤 기록 - 측정 시작부터 4초에 1.5초(그때 그래픽 드라이버 오류 이벤트·저장 장치 응답 900ms), 11초에 0.6초(노하드·디스크 오류 이벤트),
 #  17초에 0.25초(게임 창이 뒤에 있음·CPU 97%·메모리 93%·프로그램 응답 없음 이벤트) 멈춤. 윈도우 이벤트에는 관련 없는 것(DCOM·정보 수준·측정 전·측정 뒤)·
@@ -101,11 +104,12 @@ if ($base -eq 'gameexit') { $global:gtsimHelper = [Diagnostics.Process]::Start('
 $global:gtsimGame = $game; $global:gtsimDead = $false
 $global:gtsimPid = $game.Id; $global:gtsimScenario = $base; $global:gtsimFg = 0; $global:gtsimProcs = New-Object System.Collections.ArrayList
 $global:gtsimCalls = New-Object System.Collections.ArrayList; $global:gtsimMeasure = $false
-# freezelog·frzmany·away·legacy·pm19·pm20: 측정 시작 순간(첫 맨 앞 창 조회 때의 Stopwatch 값)을 이 파일에 남겨 가짜 PresentMon 이 멈춤을 측정 시작 기준으로 냄.
-#  untilstop: 게임 창이 맨 앞인 마지막 조회(24번째) 때의 Stopwatch 값을 GTSIM_TEND 파일에 남겨 가짜 PresentMon 이 그 바로 뒤에 멈춤(끝내려고 나간 때)
+# freezelog·frzmany·away·awaybg·legacy·pm19·pm20: 측정 시작 순간(첫 맨 앞 창 조회 때의 Stopwatch 값)을 이 파일에 남겨 가짜 PresentMon 이 멈춤을 측정 시작 기준으로 냄.
+#  untilstop: 게임 창이 맨 앞인 마지막 조회(24번째) 때의 Stopwatch 값을 GTSIM_TEND 파일에 남겨 가짜 PresentMon 이 그 바로 뒤에 멈춤(끝내려고 나간 때),
+#  untilquick: 마지막 조회(28번째) 때 - 가짜 PresentMon 이 그 바로 뒤부터 백그라운드 20fps
 $global:gtsimM0 = $null
-if ($base -in @('freezelog', 'frzmany', 'away', 'legacy', 'pm19', 'pm20')) { $env:GTSIM_T0 = Join-Path $work 't0.txt' } else { Remove-Item Env:GTSIM_T0 -ErrorAction SilentlyContinue }
-if ($base -eq 'untilstop') { $env:GTSIM_TEND = Join-Path $work 'tend.txt' } else { Remove-Item Env:GTSIM_TEND -ErrorAction SilentlyContinue }
+if ($base -in @('basic', 'pause', 'hitch', 'longfreeze', 'freezelog', 'frzmany', 'away', 'awaybg', 'legacy', 'pm19', 'pm20')) { $env:GTSIM_T0 = Join-Path $work 't0.txt' } else { Remove-Item Env:GTSIM_T0 -ErrorAction SilentlyContinue }
+if ($base -in @('untilstop', 'untilquick')) { $env:GTSIM_TEND = Join-Path $work 'tend.txt' } else { Remove-Item Env:GTSIM_TEND -ErrorAction SilentlyContinue }
 # 측정 시작부터 몇 초 지났는지(측정 전이면 -1): 측정이 밀려도 가짜 값이 가짜 PresentMon 의 멈춤과 같은 시각에 맞게
 function SimEl { if ($null -eq $global:gtsimM0) { return -1 }; return ([Diagnostics.Stopwatch]::GetTimestamp() - $global:gtsimM0) / [double][Diagnostics.Stopwatch]::Frequency }
 # 저장 장치 성능 카운터의 누적 값(디스크마다 [시간 합, 횟수]). D: 는 처음 값이 32비트가 넘치기 직전
@@ -143,7 +147,7 @@ switch ($base) {
 function FgPid {
   $global:gtsimFg++
   if ($global:gtsimFg -eq 1) { $global:gtsimM0 = [Diagnostics.Stopwatch]::GetTimestamp(); if ($env:GTSIM_T0) { [IO.File]::WriteAllText($env:GTSIM_T0, [string]$global:gtsimM0) } }
-  if ($global:gtsimFg -eq 24 -and $env:GTSIM_TEND) { [IO.File]::WriteAllText($env:GTSIM_TEND, [string][Diagnostics.Stopwatch]::GetTimestamp()) }
+  if ($env:GTSIM_TEND -and $global:gtsimFg -eq $(if ($global:gtsimScenario -eq 'untilquick') { 28 } else { 24 })) { [IO.File]::WriteAllText($env:GTSIM_TEND, [string][Diagnostics.Stopwatch]::GetTimestamp()) }
   # hzaway: 3~16번째 초에 다른 창(이 pwsh)이 맨 앞 - 그동안 화면은 바탕 화면 모드
   $hi = @{ hzaway = 16 }[$global:gtsimScenario]
   $aw = [bool]($hi -and $global:gtsimFg -ge 3 -and $global:gtsimFg -le $hi)
@@ -151,6 +155,8 @@ function FgPid {
   #  첫 프레임 → 멈춘 동안 기록의 처음 것들(3~5초)은 다른 창, 뒤의 것(6·7초)은 게임 창: 처음 기록으로 Alt+Tab 이라고 봐야 함(멈춘 동안 내내 다른 창일 때만
   #  Alt+Tab 으로 보면 돌아와서 첫 프레임을 기다린 때 때문에 게임 멈춤으로 잘못 봄). 13.6~15.6초에도 내려 둠(멈춤 없음 - 게임 창이 뒤에 있던 시간 5초 안팎)
   if ($global:gtsimScenario -eq 'away') { $el = SimEl; if (($el -ge 2.6 -and $el -lt 5.6) -or ($el -ge 13.6 -and $el -lt 15.6)) { $aw = $true } }
+  # awaybg: 테두리 없는 창 게임 - 2.6~8.6초에 다른 창이 맨 앞이고 게임은 그동안 멈추지 않고 20fps 로 계속 그림(가짜 PresentMon): 그 프레임은 FPS 계산에서 빠져야 함
+  if ($global:gtsimScenario -eq 'awaybg') { $el = SimEl; if ($el -ge 2.6 -and $el -lt 8.6) { $aw = $true } }
   # untilstop: 25번째 초부터는 끝내려고(Enter 를 누르러) 이 창이 맨 앞
   if ($global:gtsimScenario -eq 'untilstop' -and $global:gtsimFg -ge 25) { $aw = $true }
   # freezelog: 15.2~17.3초에 다른 창이 맨 앞(17초의 0.25초 멈춤은 게임 창을 내려 둔 때 - 멈추기 직전 1.5초와 멈춘 동안이 모두 다른 창이라
@@ -171,8 +177,8 @@ function FgPid {
   return $global:gtsimPid
 }
 function NetGet { param($url, $file, $timeoutS) throw 'sim: no network' }
-# untilstop: 28번째 초가 끝날 때 Enter, gameexit: 26번째 초(그 전에는 아무 키도 안 누름)
-function StopKey { return (($global:gtsimScenario -eq 'untilstop' -and $global:gtsimFg -ge 28) -or ($global:gtsimScenario -eq 'gameexit' -and $global:gtsimFg -ge 26)) }
+# untilstop·untilquick: 28번째 초가 끝날 때 Enter, gameexit: 26번째 초(그 전에는 아무 키도 안 누름)
+function StopKey { return (($global:gtsimScenario -in @('untilstop', 'untilquick') -and $global:gtsimFg -ge 28) -or ($global:gtsimScenario -eq 'gameexit' -and $global:gtsimFg -ge 26)) }
 function TmpLow { return $false }
 # 윈도우 이벤트(시스템·응용 프로그램 로그의 경고·오류): 가짜 읽기(SimEvReader)가 GTSIM_EV 파일에서 읽음.
 #  log 로그 이름, p 원본, id 번호, lv 수준(1 위험 2 오류 3 경고 4 정보), t 측정 시작부터 초, msg 내용(null 이면 글 없음),
@@ -241,15 +247,17 @@ function Get-CimInstance {
   [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter, [int]$OperationTimeoutSec)
   switch ($ClassName) {
     'Win32_PerfFormattedData_PerfOS_Processor' {
-      # freezelog: 15.5~18.5초 CPU 97%. untilstop: 1초마다 40·50·60%(묶은 칸의 평균 검사), 나머지 45%
-      $cpuV = $(if ($global:gtsimScenario -eq 'freezelog' -and (SimEl) -ge 15.5 -and (SimEl) -lt 18.5) { 97 } elseif ($global:gtsimScenario -eq 'untilstop') { 40 + 10 * (($global:gtsimFg - 1) % 3) } else { 45 })
-      @([pscustomobject]@{ Name = '_Total'; PercentProcessorTime = $cpuV }) + @(0..7 | ForEach-Object { [pscustomobject]@{ Name = [string]$_; PercentProcessorTime = $(if ($_ -eq 3) { 92 } else { 40 }) } })
+      # freezelog: 15.5~18.5초 CPU 97%. untilstop: 1초마다 40·50·60%(묶은 칸의 평균 검사), 나머지 45%.
+      #  away·awaybg: 게임 창을 내려 둔 동안(FgPid 가 다른 창이라고 한 기록)은 CPU 20%·가장 바쁜 코어 35%(평균은 게임 창이 맨 앞이던 때만으로 내야 함)
+      $awC = $global:gtsimScenario -in @('away', 'awaybg') -and [PcbDispGt]::Away
+      $cpuV = $(if ($global:gtsimScenario -eq 'freezelog' -and (SimEl) -ge 15.5 -and (SimEl) -lt 18.5) { 97 } elseif ($global:gtsimScenario -eq 'untilstop') { 40 + 10 * (($global:gtsimFg - 1) % 3) } elseif ($awC) { 20 } else { 45 })
+      @([pscustomobject]@{ Name = '_Total'; PercentProcessorTime = $cpuV }) + @(0..7 | ForEach-Object { [pscustomobject]@{ Name = [string]$_; PercentProcessorTime = $(if ($awC) { $(if ($_ -eq 3) { 35 } else { 18 }) } elseif ($_ -eq 3) { 92 } else { 40 }) } })
     }
     'Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine' {
       # nogame: 그래픽 엔진 성능 카운터가 없는 윈도우(1709 이전 이미지 등)
       if ($global:gtsimScenario -eq 'nogame') { throw 'sim: Invalid class' }
       # gameexit: 게임이 꺼진 뒤에는 게임 줄이 없음. 런처는 처음부터 30%
-      if (-not $global:gtsimDead) { [pscustomobject]@{ Name = ('pid_{0}_luid_0x00000000_0x0000D1A2_phys_0_eng_0_engtype_3D' -f $global:gtsimPid); UtilizationPercentage = $(if ($global:gtsimScenario -eq 'capped') { 45 } elseif ($global:gtsimScenario -in @('lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink')) { 40 } else { 96 }) } }
+      if (-not $global:gtsimDead) { [pscustomobject]@{ Name = ('pid_{0}_luid_0x00000000_0x0000D1A2_phys_0_eng_0_engtype_3D' -f $global:gtsimPid); UtilizationPercentage = $(if ($global:gtsimScenario -eq 'capped') { 45 } elseif ($global:gtsimScenario -in @('lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink')) { 40 } elseif ($global:gtsimScenario -in @('away', 'awaybg') -and [PcbDispGt]::Away) { 12 } else { 96 }) } }
       if ($global:gtsimScenario -eq 'gameexit') { [pscustomobject]@{ Name = ('pid_{0}_luid_0x00000000_0x0000D1A2_phys_0_eng_0_engtype_3D' -f $global:gtsimHelper.Id); UtilizationPercentage = 30 } }
       [pscustomobject]@{ Name = 'pid_1234_luid_0x00000000_0x0000D1A2_phys_0_eng_0_engtype_3D'; UtilizationPercentage = 2 }
       # 영상 인코더: bgload·procfail 은 NVIDIA 인스턴트 리플레이(914)가 8%, 게임 자신(녹화 기능)이 1%(게임이라 빠져야 함)
@@ -340,7 +348,7 @@ $ErrorActionPreference = 'Continue'
 $con = Join-Path $work 'console.txt'
 $Error.Clear()
 if ($base -eq 'untilstop') { $env:PCB_TL_MAX = '10'; & $copy -NoGui -UntilStop -Delay $Delay -Seat 7 *> $con }
-elseif ($base -eq 'gameexit') { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -UntilStop -Delay $Delay -Seat 7 *> $con }
+elseif ($base -in @('gameexit', 'untilquick')) { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -UntilStop -Delay $Delay -Seat 7 *> $con }
 elseif ($base -eq 'basic') { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -Seconds $Seconds -Delay $Delay -Seat 7 -Share (Join-Path $work 'share') *> $con }
 else { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -Seconds $Seconds -Delay $Delay -Seat 7 *> $con }
 $exitCode = $LASTEXITCODE

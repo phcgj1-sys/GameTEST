@@ -2,7 +2,10 @@
 # 똑같은 CSV 를 넣어 값이 전부(프레임 하나하나·집계·통계·그래프) 같은지, 그리고 알려진 상황(끊김·멈춤·숨은 멈춤·FPS 제한)을 맞게 세는지 봐요.
 # CSV 는 가짜 PresentMon(fakepm.py)을 기다림 없이(GTSIM_FAST=1) 돌려 만듦: 표준 출력+QPC 시각(2.x 실시간 방식)·파일+초 시각(1.x)·ms 시각·시각 없음,
 # 2.0~2.3 열 이름(시각 = 프레임을 시작한 때의 QPC, 프레임 시간 = FrameTime 또는 CPUBusy+CPUWait, 화면에 못 나간 프레임 = DisplayedTime NA 또는 0),
-# 1.6~1.10 열 이름(-qpc_time 의 QPCTime 열 = 프레임이 끝난 때, TimeInSeconds 보다 먼저 씀)
+# 1.6~1.10 열 이름(-qpc_time 의 QPCTime 열 = 프레임이 끝난 때, TimeInSeconds 보다 먼저 씀).
+# 게임 창을 내려 둔(Alt+Tab) 때를 뺀 통계(StatsEx·PmStatsPs 의 뺄 구간·Alt+Tab 멈춤·남길 게임 멈춤)도 두 계산이 같은지·뺄 것만 빠지는지 봐요.
+# 프레임마다 그래픽·CPU 작업 시간(남긴 프레임만으로 작업 비율을 냄)도 두 계산이 같은지·남긴 프레임 것만 더하는지, CPU 클럭 처음·끝(ClkEnds)이 뺀 기록을 건너뛰는지 봐요.
+# 게임 창이 맨 앞이던 때만으로 다시 내는 사용률 계산은 프로그램의 그 부분을 그대로 꺼내 돌려 무엇을 다시 냈는지(usageExK)·못 다시 낸 그래픽 클럭을 빼는지 봐요
 # 사용: pwsh -NoProfile -File tests/sim/check-pmcalc.ps1   (실패가 있으면 종료 코드 1)
 param([string]$Script = '')
 $ErrorActionPreference = 'Stop'
@@ -13,7 +16,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $
 $asg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$pmSrc' }, $true)
 Add-Type -TypeDefinition $asg.Right.Expression.Value -IgnoreWarnings
 $gui = $false
-foreach ($fn in @('NewAgg', 'PmReadPs', 'PmCorePs', 'PmStatsPs')) {
+foreach ($fn in @('R1', 'Avg', 'NewAgg', 'PmReadPs', 'PmCorePs', 'PmStatsPs', 'FpsOf', 'ClkEnds', 'Log', 'LogV')) {
   $d = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true)
   if (-not $d) { throw ('function not found: ' + $fn) }
   . ([scriptblock]::Create($d.Extent.Text))
@@ -25,9 +28,11 @@ function D($v) { if ($null -eq $v) { return 'null' }; if ($v -is [double]) { ret
 function L($xs) { return ((@($xs) | ForEach-Object { D $_ }) -join ';') }
 function M($m) { return ((@($m.Keys) | Sort-Object | ForEach-Object { '{0}={1}' -f $_, $m[$_] }) -join ';') }
 function AggS($x) { return ('gb={0} gbn={1} cb={2} cbn={3} modes={4} sync={5}/{6} tear={7}/{8} drop={9}/{10} lat={11} ae={12}/{13}' -f (D $x.gb), $x.gbn, (D $x.cb), $x.cbn, (M $x.modes), $x.sync, $x.syncN, $x.tear, $x.tearN, $x.drop, $x.dispN, (L $x.lat), (D $x.ae), $x.aen) }
-function EntryS($e) { return ('ft={0}|ts={1}|gapN={2}|nw={3}|a={4}|w={5}' -f (L $e.ft), (L $e.ts), $e.gapN, $e.nw, (AggS $e.a), (AggS $e.w)) }
-$stF = @('n', 'w1', 'w01', 'stut', 'smooth', 'rough', 'frz', 'band', 'hid', 'abs', 'useT', 'shift', 'tot', 'med', 'p99', 'max', 's1', 's01', 'stutMs', 'lowMs', 'frzMax', 'gapMs')
-function StatS($s) { return ((@($stF | ForEach-Object { '{0}={1}' -f $_, (D $s.$_) }) + @('fpsTl=' + (L $s.fpsTl), 'ftMaxTl=' + (L $s.ftMaxTl), 'ftMaxAt=' + (L $s.ftMaxAt))) -join ' ') }
+function EntryS($e) { return ('ft={0}|ts={1}|gbv={6}|cbv={7}|gapN={2}|nw={3}|a={4}|w={5}' -f (L $e.ft), (L $e.ts), $e.gapN, $e.nw, (AggS $e.a), (AggS $e.w), (L $e.gbv), (L $e.cbv)) }
+$stF = @('n', 'w1', 'w01', 'stut', 'smooth', 'rough', 'frz', 'band', 'hid', 'abs', 'useT', 'shift', 'tot', 'med', 'p99', 'max', 's1', 's01', 'stutMs', 'lowMs', 'frzMax', 'gapMs', 'gbS', 'gbN', 'cbS', 'cbN')
+# 작업 시간 열이 없는 형식(1.6~1.10)과 비교할 때는 작업 시간 합을 빼고
+$stF0 = @($stF | Where-Object { $_ -notin @('gbS', 'gbN', 'cbS', 'cbN') })
+function StatS($s, $fl = $stF) { return ((@($fl | ForEach-Object { '{0}={1}' -f $_, (D $s.$_) }) + @('fpsTl=' + (L $s.fpsTl), 'ftMaxTl=' + (L $s.ftMaxTl), 'ftMaxAt=' + (L $s.ftMaxAt))) -join ' ') }
 function Diff([string]$a, [string]$b) { $i = 0; $m = [math]::Min($a.Length, $b.Length); while ($i -lt $m -and $a[$i] -eq $b[$i]) { $i++ }; $lo = [math]::Max(0, $i - 60); return ('...{0} <> ...{1}' -f $a.Substring($lo, [math]::Min(140, $a.Length - $lo)), $b.Substring($lo, [math]::Min(140, $b.Length - $lo))) }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pmcalc_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -126,19 +131,23 @@ foreach ($c in $cases) {
   if (-not $main) { Expect $false '게임 창 찾음'; continue }
   $eC = $byC[$main]; $eP = $byP[$main]
   $r0 = $(if ($c.ContainsKey('rel0')) { [double]$c.rel0 } else { [double]::NaN })
-  $sC = [PcbPm]::Stats($eC.ft.ToArray(), $eC.ts.ToArray(), $absC, $Sec, $Pre, $r0)
-  $sP = PmStatsPs $eP.ft.ToArray() $eP.ts.ToArray() $rp.tsAbs $Sec $Pre $r0
+  $live = $c.name -like '*QPC)*'
+  # 점검 프로그램처럼 프레임마다 작업 시간도 넘김(작업 비율 = FPS 를 계산한 프레임의 작업 시간 평균 ÷ 프레임 시간 평균)
+  $sC = [PcbPm]::StatsEx($eC.ft.ToArray(), $eC.ts.ToArray(), $absC, $Sec, $Pre, $r0, $null, $null, $null, $null, $eC.gbv.ToArray(), $eC.cbv.ToArray())
+  $sP = PmStatsPs $eP.ft.ToArray() $eP.ts.ToArray() $rp.tsAbs $Sec $Pre $r0 $null $null $null $null $eP.gbv.ToArray() $eP.cbv.ToArray()
   $xa = StatS $sC; $xb = StatS $sP
-  Expect ($xa -eq $xb) ('통계·그래프 같음 (프레임 {0}, 끊김 {1}, 멈춤 {2}, 숨은 멈춤 {3}, 그래프 {4}칸)' -f $sC.n, $sC.stut, $sC.frz, $sC.hid, @($sC.fpsTl).Count) + $(if ($xa -ne $xb) { ' ' + (Diff $xa $xb) } else { '' })
-  $statBy[$c.name] = $xa
+  Expect ($xa -eq $xb) ('통계·그래프 같음 (프레임 {0}, 끊김 {1}, 멈춤 {2}, 숨은 멈춤 {3}, 그래프 {4}칸, 작업 시간 그래픽 {5}·CPU {6}프레임)' -f $sC.n, $sC.stut, $sC.frz, $sC.hid, @($sC.fpsTl).Count, $sC.gbN, $sC.cbN) + $(if ($xa -ne $xb) { ' ' + (Diff $xa $xb) } else { '' })
+  # 뺄 것이 없으면 작업 시간 합은 측정 시간 안의 프레임 모음(w - 시각이 측정 시작 기준) 또는 전체(a - 시각을 못 씀)와 똑같음, 표준 출력·QPC 는 작업 시간 열이 있음
+  $agC = $(if ($sC.abs) { $eC.w } elseif (-not $sC.useT) { $eC.a } else { $null })
+  if ($agC) { Expect ($sC.gbS -eq $agC.gb -and $sC.gbN -eq $agC.gbn -and $sC.cbS -eq $agC.cb -and $sC.cbN -eq $agC.cbn -and ($c.name -notlike '*(표준 출력·QPC)' -or ($sC.gbN -gt 0 -and $sC.cbN -gt 0))) ('작업 시간 합 = {0} 모음 (그래픽 {1}개 {2:0.0}ms · CPU {3}개 {4:0.0}ms)' -f $(if ($sC.abs) { '측정 시간 안' } else { '전체' }), $sC.gbN, $sC.gbS, $sC.cbN, $sC.cbS) }
+  $statBy[$c.name] = StatS $sC $stF0
   # 같은 프레임을 다른 형식(열 이름·시각 열)으로 쓴 경우: 결과가 원래 형식과 똑같아야 함
-  if ($c.ContainsKey('same')) { $ref = $statBy[$c.same]; Expect ($null -ne $ref -and $xa -eq $ref) ('통계·그래프가 {0} 와 똑같음' -f $c.same) + $(if ($ref -and $xa -ne $ref) { ' ' + (Diff $xa $ref) } else { '' }) }
+  if ($c.ContainsKey('same')) { $ref = $statBy[$c.same]; $x0 = $statBy[$c.name]; Expect ($null -ne $ref -and $x0 -eq $ref) ('통계·그래프가 {0} 와 똑같음(작업 시간 열은 이 형식에 없음)' -f $c.same) + $(if ($ref -and $x0 -ne $ref) { ' ' + (Diff $x0 $ref) } else { '' }) }
   # 1초마다 가장 긴 프레임이 끝난 시각(멈춤 기록의 시작 시각 계산용): 그 초 안(프레임이 없던 초는 0)
   $mxA = @($sC.ftMaxTl); $atA = @($sC.ftMaxAt); $bad = @()
   for ($k = 0; $k -lt $mxA.Count; $k++) { $at = $(if ($k -lt $atA.Count) { [double]$atA[$k] } else { $null }); if ($mxA[$k] -gt 0) { if ($null -eq $at -or $at -lt $k -or $at -ge $k + 1) { $bad += ('{0}:{1}' -f $k, $at) } } elseif ($at) { $bad += ('{0}:{1}(빈 칸)' -f $k, $at) } }
   Expect ($atA.Count -eq $mxA.Count -and -not $bad.Count) ('가장 긴 프레임이 끝난 시각은 그 초 안 ({0}칸{1})' -f $atA.Count, $(if ($bad.Count) { ' - 어긋남 ' + (($bad | Select-Object -First 5) -join ', ') } else { '' }))
   # 상황별로 맞게 세는지
-  $live = $c.name -like '*QPC)*'
   if ($live) { Expect ($sC.abs -and @($sC.fpsTl).Count -eq $Sec) ('측정 시작 기준 시각, 그래프 {0}칸' -f $Sec) }
   switch ($c.scen) {
     'basic' { Expect ($sC.stut -eq 3 -and $sC.frz -eq 0 -and $sC.hid -eq 0) ('끊김 3번(120ms)·멈춤 없음 (실제 {0}·{1})' -f $sC.stut, $sC.frz)
@@ -159,6 +168,182 @@ foreach ($c in $cases) {
     'copyvsync' { $w = $(if ($sC.abs) { $eC.w } else { $eC.a }); Expect ($w.dispN -gt 0 -and $w.drop * 4 -ge $w.dispN * 0.9 -and $w.drop * 4 -le $w.dispN * 1.1) ('화면에 못 나간 프레임 4번에 1번 (실제 {0}/{1})' -f $w.drop, $w.dispN) }
   }
 }
+# (PowerShell 은 쉼표가 +·- 보다 먼저라 배열 안 계산은 괄호로)
+# 게임 창을 내려 둔 때를 뺀 통계: hitch(표준 출력·QPC - 측정 시작 기준 시각, 144fps, 6.5~8초 1.5초 멈춤)로
+#  1) 멈춘 프레임을 Alt+Tab 으로 + 2~4초 구간 2) 구간이 멈춘 프레임 끝(8초)을 덮어도 게임 멈춤이면 남김 3) 겹치는 구간·측정 끝을 넘는 구간 4) 전체 구간(남는 프레임 없음)
+#  구간은 0.1초 칸으로 표시(lo~hi 가 든 칸 전부): 2~4초 → 2.0~4.1초에 끝난 프레임
+Write-Output '[계산 비교: 게임 창을 내려 둔 때 빼기 (hitch, 표준 출력·QPC)]'
+$hc = @($cases | Where-Object { $_.name -eq 'hitch (표준 출력·QPC)' })[0]
+$byC = [PcbPm]::Read($hc.path, [long]$hc.q0, $F, $Sec); $absC = [PcbPm]::TsAbs; $rp = PmReadPs $hc.path ([long]$hc.q0) $F $Sec
+$main = @($byC.Keys | Where-Object { $_ -like 'TslGame*' })[0]; $eC = $byC[$main]; $eP = $rp.by[$main]
+$s0 = [PcbPm]::Stats($eC.ft.ToArray(), $eC.ts.ToArray(), $absC, $Sec, $Pre, [double]::NaN)
+$mx0 = @($s0.ftMaxTl); $b0 = [array]::IndexOf([double[]]$mx0, [double]($mx0 | Measure-Object -Maximum).Maximum); $x1 = [double]@($s0.ftMaxAt)[$b0]
+$fpsN = 1000.0 / $s0.med   # 멈춘 1.5초가 섞인 평균 말고 보통 프레임 기준 초당 프레임 수
+$exCases = @(
+  @{ name = 'Alt+Tab 멈춤 + 2~4초 구간'; lo = @(2.0); hi = @(4.0); ex = @($x1); kp = @(); dn = @((2.1 * $fpsN + 1 - 15), (2.1 * $fpsN + 1 + 15)); big = $false },
+  @{ name = '구간이 멈춘 프레임 끝을 덮어도 게임 멈춤이면 남김'; lo = @(7.5); hi = @(9.0); ex = @(); kp = @($x1); dn = @((1.1 * $fpsN - 15), (1.1 * $fpsN + 15)); big = $true },
+  @{ name = '겹치는 구간·측정 끝을 넘는 구간'; lo = @(1.0, 1.5, 18.0); hi = @(3.0, 2.0, 30.0); ex = @(); kp = @(); dn = @((4.1 * $fpsN - 20), (4.1 * $fpsN + 20)); big = $true },
+  @{ name = '전체 구간'; lo = @(0.0); hi = @([double]$Sec); ex = @(); kp = @(); dn = @($s0.n, $s0.n); big = $false }
+)
+Expect ($s0.frz -eq 1 -and $s0.max -ge 1400 -and $b0 -eq 8 -and $s0.useT) ('빼기 전: 1.5초 멈춤 1번, 8초 칸에서 끝남 (멈춤 {0}, 칸 {1}, 시각으로 나눔 {2})' -f $s0.frz, $b0, $s0.useT)
+# 뺀 프레임 수 기대값(같은 CSV 로 직접 셈): 프레임이 끝난 시각(tk = ts - shift)이 측정 안(0 이상 Sec 미만)이고, exAt 과 같거나(마이크로초)
+#  lo~hi 가 든 0.1초 칸(floor(10·lo) ~ min(10·Sec, floor(10·hi)) - hi 가 든 칸도 넣음)에 끝났으면서 keepAt 이 아닌 것(hitch 에는 숨은 멈춤이 없음)
+function ExpDn($e, [double]$shift, $lo, $hi, $ex, $kp) {
+  $cut = @{}
+  for ($i = 0; $i -lt @($lo).Count; $i++) { for ($c = [int][math]::Floor($lo[$i] * 10); $c -le [int][math]::Min($Sec * 10, [math]::Floor($hi[$i] * 10)); $c++) { $cut[$c] = 1 } }
+  $exU = @{}; foreach ($v in @($ex)) { $exU[[long][math]::Round($v * 1e6)] = 1 }
+  $kpU = @{}; foreach ($v in @($kp)) { $kpU[[long][math]::Round($v * 1e6)] = 1 }
+  $n = 0
+  foreach ($t in $e.ts) { $tk = $t - $shift; if ($tk -lt 0 -or $tk -ge $Sec) { continue }; $u = [long][math]::Round($tk * 1e6); if ($exU.ContainsKey($u) -or ($cut.ContainsKey([int][math]::Floor($tk * 10)) -and -not $kpU.ContainsKey($u))) { $n++ } }
+  return $n
+}
+# 남긴 실제 프레임(5초 이하)의 작업 시간 합·개수 기대값(ExpDn 과 같은 규칙으로 남긴 프레임)
+function ExpBusy($e, [double]$shift, $lo, $hi, $ex, $kp) {
+  $cut = @{}
+  for ($i = 0; $i -lt @($lo).Count; $i++) { for ($c = [int][math]::Floor($lo[$i] * 10); $c -le [int][math]::Min($Sec * 10, [math]::Floor($hi[$i] * 10)); $c++) { $cut[$c] = 1 } }
+  $exU = @{}; foreach ($v in @($ex)) { $exU[[long][math]::Round($v * 1e6)] = 1 }
+  $kpU = @{}; foreach ($v in @($kp)) { $kpU[[long][math]::Round($v * 1e6)] = 1 }
+  $o = @{ gbS = 0.0; gbN = 0; cbS = 0.0; cbN = 0 }
+  for ($k = 0; $k -lt $e.ts.Count; $k++) {
+    $tk = $e.ts[$k] - $shift; if ($tk -lt 0 -or $tk -ge $Sec -or $e.ft[$k] -gt 5000) { continue }
+    $u = [long][math]::Round($tk * 1e6); if ($exU.ContainsKey($u) -or ($cut.ContainsKey([int][math]::Floor($tk * 10)) -and -not $kpU.ContainsKey($u))) { continue }
+    if (-not [double]::IsNaN($e.gbv[$k])) { $o.gbS += $e.gbv[$k]; $o.gbN++ }; if (-not [double]::IsNaN($e.cbv[$k])) { $o.cbS += $e.cbv[$k]; $o.cbN++ }
+  }
+  return $o
+}
+foreach ($xc in $exCases) {
+  $lo = [double[]]$xc.lo; $hi = [double[]]$xc.hi; $ex = [double[]]$xc.ex; $kp = [double[]]$xc.kp
+  $sC = [PcbPm]::StatsEx($eC.ft.ToArray(), $eC.ts.ToArray(), $absC, $Sec, $Pre, [double]::NaN, $lo, $hi, $ex, $kp, $eC.gbv.ToArray(), $eC.cbv.ToArray())
+  $sP = PmStatsPs $eP.ft.ToArray() $eP.ts.ToArray() $rp.tsAbs $Sec $Pre ([double]::NaN) $lo $hi $ex $kp $eP.gbv.ToArray() $eP.cbv.ToArray()
+  $eb = ExpBusy $eC $s0.shift $lo $hi $ex $kp
+  Expect ($sC.gbN -eq $eb.gbN -and $sC.cbN -eq $eb.cbN -and [math]::Abs($sC.gbS - $eb.gbS) -lt 1e-6 -and [math]::Abs($sC.cbS - $eb.cbS) -lt 1e-6 -and ($sC.n -eq 0 -or $sC.gbN -gt 0)) ('작업 시간 합은 남긴 프레임 것만: {0} (그래픽 {1}개·CPU {2}개, CSV 로 셈한 {3}개·{4}개)' -f $xc.name, $sC.gbN, $sC.cbN, $eb.gbN, $eb.cbN)
+  $xa = StatS $sC; $xb = StatS $sP; $dn = $s0.n - $sC.n; $dnE = ExpDn $eC $s0.shift $lo $hi $ex $kp
+  Expect ($xa -eq $xb) ('뺀 통계 같음: {0} (프레임 {1} → {2})' -f $xc.name, $s0.n, $sC.n) + $(if ($xa -ne $xb) { ' ' + (Diff $xa $xb) } else { '' })
+  Expect ($dn -eq $dnE -and $dn -ge $xc.dn[0] -and $dn -le $xc.dn[1] -and ($sC.n -eq 0 -or ($sC.max -ge 1400) -eq $xc.big) -and ($sC.n -eq 0 -or $sC.frz -eq [int]$xc.big)) ('뺀 프레임 {0}개(CSV 로 셈한 {5}개, 대략 {1:0}~{2:0}), 1.5초 멈춤 {3} (기대 {4})' -f $dn, $xc.dn[0], $xc.dn[1], $(if ($sC.max -ge 1400) { '남음' } else { '빠짐' }), $(if ($xc.big) { '남음' } else { '빠짐' }), $dnE)
+}
+# 뺄 것이 없으면(빈 배열·null) 빼기 전과 똑같음
+$sC = [PcbPm]::StatsEx($eC.ft.ToArray(), $eC.ts.ToArray(), $absC, $Sec, $Pre, [double]::NaN, (New-Object 'double[]' 0), (New-Object 'double[]' 0), (New-Object 'double[]' 0), $null)
+$sP = PmStatsPs $eP.ft.ToArray() $eP.ts.ToArray() $rp.tsAbs $Sec $Pre ([double]::NaN) (New-Object 'double[]' 0) (New-Object 'double[]' 0) $null (New-Object 'double[]' 0)
+Expect ((StatS $sC) -eq (StatS $s0) -and (StatS $sP) -eq (StatS $s0)) '뺄 것이 없으면 빼기 전과 같음'
+# 5초 넘게 멈춘 프레임(쉰 시간 - tot 에 안 넣고 gapMs 로 셈)을 Alt+Tab 으로 빼면 gapMs 에서도 빠짐 → 점검 프로그램의 뺀 시간(fps.exS = tot + gapMs 의 차이)에
+#  그 6초가 들어감(전체 화면 게임을 5초 넘게 내려 둔 때). longfreeze(파일·초 시각): 줄 없이 6초 건너뜀 = 숨은 멈춤(가짜 프레임)
+Write-Output '[계산 비교: 5초 넘는 멈춤을 Alt+Tab 으로 빼기 (longfreeze, 파일·초 시각)]'
+$lc = @($cases | Where-Object { $_.name -eq 'longfreeze (파일·초 시각)' })[0]
+$byL = [PcbPm]::Read($lc.path, [long]$lc.q0, $F, $Sec); $absL = [PcbPm]::TsAbs; $rl = PmReadPs $lc.path ([long]$lc.q0) $F $Sec
+$mL = @($byL.Keys | Where-Object { $_ -like 'TslGame*' })[0]; $eL = $byL[$mL]; $eLP = $rl.by[$mL]
+$l0 = [PcbPm]::Stats($eL.ft.ToArray(), $eL.ts.ToArray(), $absL, $Sec, $Pre, [double]::NaN)
+$mxL = @($l0.ftMaxTl); $bL = [array]::IndexOf([double[]]$mxL, [double]($mxL | Measure-Object -Maximum).Maximum); $xL = [double]@($l0.ftMaxAt)[$bL]
+$none = New-Object 'double[]' 0
+$lC = [PcbPm]::StatsEx($eL.ft.ToArray(), $eL.ts.ToArray(), $absL, $Sec, $Pre, [double]::NaN, $none, $none, ([double[]]@($xL)), $none)
+$lP = PmStatsPs $eLP.ft.ToArray() $eLP.ts.ToArray() $rl.tsAbs $Sec $Pre ([double]::NaN) $none $none ([double[]]@($xL)) $none
+$exL = (($l0.tot + $l0.gapMs) - ($lC.tot + $lC.gapMs)) / 1000
+Expect ((StatS $lC) -eq (StatS $lP)) ('뺀 통계 같음: 5초 넘는 숨은 멈춤을 Alt+Tab 으로' + $(if ((StatS $lC) -ne (StatS $lP)) { ' ' + (Diff (StatS $lC) (StatS $lP)) } else { '' }))
+# 점검 프로그램이 쓰는 뺀 시간 식(game-test.ps1 의 $fps.exS = ... 를 그대로 꺼내 이 통계로 계산)
+$exAsg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$fps.exS' }, $true)
+# (멈출 때까지 끝낸 때는 끝 구간만 뺀 통계 $stT 가 기준 - 여기는 끝 구간이 없어 빼기 전 통계와 같음)
+$pmSt = $l0; $stT = $l0; $stG = $lC; $exG = $(if ($exAsg) { . ([scriptblock]::Create($exAsg.Right.Extent.Text)) } else { $null })
+Expect ($null -ne $exG -and $exG -ge 5.9 -and $exG -le 6.3) ('점검 프로그램의 뺀 시간 식(fps.exS)도 5초 넘는 멈춤을 셈: {0}초' -f $exG)
+# 멈출 때까지 끝낸 때: 끝 구간(마지막 1초)만 뺀 통계가 기준 - 빼기 전 통계를 기준으로 하면 끝 구간까지 뺀 시간에 들어감(6초 → 7초)
+$tW0 = [double[]]@($Sec - 1); $tW1 = [double[]]@([double]$Sec)
+$tT = [PcbPm]::StatsEx($eL.ft.ToArray(), $eL.ts.ToArray(), $absL, $Sec, $Pre, [double]::NaN, $tW0, $tW1, $none, $none)
+$tG = [PcbPm]::StatsEx($eL.ft.ToArray(), $eL.ts.ToArray(), $absL, $Sec, $Pre, [double]::NaN, $tW0, $tW1, ([double[]]@($xL)), $none)
+$pmSt = $l0; $stT = $tT; $stG = $tG; $exT = $(if ($exAsg) { . ([scriptblock]::Create($exAsg.Right.Extent.Text)) } else { $null })
+Expect ($null -ne $exT -and $exT -ge 5.9 -and $exT -le 6.3 -and $l0.n - $tT.n -ge 100) ('뺀 시간 식은 끝 구간만 뺀 통계가 기준: {0}초 (끝 구간으로 뺀 프레임 {1}개는 안 셈)' -f $exT, ($l0.n - $tT.n))
+# 다시 계산한 FPS 로 바꿔 쓰는 값(game-test.ps1 의 복사 줄을 그대로 꺼내 씀): 쉰 시간(pauseS)도 뺀 통계로 - 안 바꾸면 Alt+Tab 으로 뺀 6초가
+#  '5초 넘게 멈춘 …초' 줄과 뺀 시간 줄에 두 번 나옴
+$cpy = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] -and $n.Body.Extent.Text -match '\$fps\[\$k\] = \$fG\[\$k\]' }, $true)
+$fps = FpsOf $l0; $p0 = $fps.pauseS; $fG = FpsOf $lC
+if ($cpy) { . ([scriptblock]::Create($cpy.Extent.Text)) }
+Expect ($cpy -and $p0 -ge 5.9 -and $fps.pauseS -eq 0 -and $fps.frames -eq $lC.n -and $fps.avg -eq $fG.avg) ('다시 계산한 FPS 로 바꿔 쓰는 값에 쉰 시간도 들어감 (쉰 시간 {0} → {1}초, 프레임 {2} → {3})' -f $p0, $fps.pauseS, $l0.n, $fps.frames)
+# (그래서 점검 프로그램은 쉰 시간(pauseS)을 뺀 뒤 남은 gapMs 로 내서 '5초 넘게 멈춘 …초' 줄과 뺀 시간 줄이 같은 6초를 두 번 세지 않음)
+Expect ($l0.useT -and $l0.gapMs -ge 5900 -and $lC.gapMs -eq 0 -and $lC.frz -eq 0 -and $lC.hid -eq 0 -and $exL -ge 5.9 -and $exL -le 6.3) ('5초 넘는 멈춤을 빼면 쉰 시간에서도 빠짐: 뺀 시간(tot + gapMs 차이) {0:0.00}초 (쉰 시간 {1} → {2}ms, 멈춤 {3}번, 숨은 멈춤 {4}번, 시각으로 나눔 {5})' -f $exL, [int]$l0.gapMs, [int]$lC.gapMs, $lC.frz, $lC.hid, $l0.useT)
+# 숨은 멈춤의 끝이 다른 창 구간 안: 게임 멈춤으로 봤으면(keepAt) 남고(쉰 시간 6초·숨은 멈춤 1번 그대로), 아니면 빠짐
+$wL = [double[]]@([math]::Max(0.0, $xL - 1)); $wH = [double[]]@($xL + 1)
+foreach ($kc in @(@{ kp = ([double[]]@($xL)); keep = $true; name = '게임 멈춤이면 남김' }, @{ kp = $none; keep = $false; name = '아니면 빠짐' })) {
+  $hC = [PcbPm]::StatsEx($eL.ft.ToArray(), $eL.ts.ToArray(), $absL, $Sec, $Pre, [double]::NaN, $wL, $wH, $none, $kc.kp)
+  $hP = PmStatsPs $eLP.ft.ToArray() $eLP.ts.ToArray() $rl.tsAbs $Sec $Pre ([double]::NaN) $wL $wH $none $kc.kp
+  Expect ((StatS $hC) -eq (StatS $hP)) ('뺀 통계 같음: 숨은 멈춤 끝이 구간 안 - {0}' -f $kc.name) + $(if ((StatS $hC) -ne (StatS $hP)) { ' ' + (Diff (StatS $hC) (StatS $hP)) } else { '' })
+  $okK = $(if ($kc.keep) { $hC.hid -eq 1 -and $hC.gapMs -eq $l0.gapMs -and $hC.n -lt $l0.n } else { $hC.hid -eq 0 -and $hC.gapMs -eq 0 })
+  Expect $okK ('숨은 멈춤 끝이 구간 안 - {0} (숨은 멈춤 {1}번, 쉰 시간 {2}ms, 프레임 {3} → {4})' -f $kc.name, $hC.hid, [int]$hC.gapMs, $l0.n, $hC.n)
+}
+
+# CPU 클럭 처음·끝(ClkEnds): 다른 창을 보던 끝 10초(쉬어서 2000MHz)를 빼면 그대로 4400 → 떨어짐 판정 없음, 안 빼면 끝이 낮음,
+#  빼고 남는 기록이 30개 아래면 비교 안 함, 처음 칸이 비어 있으면 둘 다 없음
+Write-Output '[계산 비교: CPU 클럭 처음·끝 (ClkEnds)]'
+$ck = @(for ($i = 0; $i -lt 40; $i++) { if ($i -ge 30) { 2000 } else { 4400 } })
+$dk = @{}; for ($i = 30; $i -lt 40; $i++) { $dk[$i] = $true }
+$dk2 = @{}; for ($i = 29; $i -lt 40; $i++) { $dk2[$i] = $true }
+$c1 = @(ClkEnds $ck $dk); $c2 = @(ClkEnds $ck $null); $c3 = @(ClkEnds $ck $dk2)
+$ck4 = @(for ($i = 0; $i -lt 50; $i++) { if ($i -ge 4 -and $i -le 17) { $null } else { 4400 } }); $c4 = @(ClkEnds $ck4 $null)
+Expect ($c1.Count -eq 2 -and $c1[0] -eq 4400 -and $c1[1] -eq 4400) ('뺀 기록을 건너뜀: 처음 {0} · 끝 {1}MHz' -f $c1[0], $c1[1])
+Expect ($c2.Count -eq 2 -and $c2[0] -eq 4400 -and $c2[1] -lt 4400 * 0.85) ('안 빼면 끝이 낮음: 처음 {0} · 끝 {1}MHz' -f $c2[0], $c2[1])
+Expect (-not $c3.Count -and -not $c4.Count) ('남는 기록이 30개 아래·처음 칸이 비면 없음 ({0}개 · {1}개)' -f $c3.Count, $c4.Count)
+
+# 게임 창이 맨 앞이던 때만으로 다시 낸 사용률(game-test.ps1 의 사용률 계산 블록·CPU 클럭 처음·끝 판정을 꺼내 그대로 돌림):
+#  1초 기록 t = 1..n(다른 창이던 기록 aw - 그동안 CPU 20%·바쁜 코어 35%·그래픽 12%·CPU 클럭 2000), nvidia-smi 줄 번호 = 초(다른 창이던 초는 온도 60·전력 38W·
+#  클럭 1400·전력 한도 아님), 다른 창 구간은 앞뒤 게임 창 기록까지(프로그램과 같게)
+Write-Output '[계산 비교: 게임 창이 맨 앞이던 때만으로 다시 낸 사용률·클럭 (usageExK)]'
+$usTry = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $n.Body.Extent.Text -match '\$usageExS = \$tl\.Count - \$tlK\.Count' }, $true)
+$ceAsg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$ce' }, $true)
+$ceIf = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$ce.Count -eq 2' }, $true)
+Expect ($usTry -and $ceAsg -and $ceIf) '사용률 계산 블록·CPU 클럭 처음·끝 계산을 찾음'
+function UsageCase([int]$n, [int[]]$aw, [int]$nvN, [bool]$utilNA, [bool]$noGpu = $false, [bool]$noPow = $false) {
+  $tl = New-Object System.Collections.ArrayList
+  for ($i = 1; $i -le $n; $i++) { $a = $aw -contains $i; [void]$tl.Add([ordered]@{ t = [double]$i; cpu = $(if ($a) { 20 } else { 50 }); core = $(if ($a) { 35 } else { 92 }); gpu = $(if ($noGpu) { $null } elseif ($a) { 12 } else { 97 }); clk = $(if ($a) { 2000 } else { 4400 }) }) }
+  $awLo = New-Object System.Collections.Generic.List[double]; $awHi = New-Object System.Collections.Generic.List[double]
+  $awLo.Add([double]($aw[0] - 1)); $awHi.Add([double]($aw[-1] + 1))
+  $nvT = @(); $nvU = @(); $nvP = @(); $nvC = @(); $nvR = @(); $nvM = @(); $nvMc = @()
+  for ($r = 0; $r -lt $nvN; $r++) { $a = $aw -contains $r; $nvT += $(if ($a) { 60 } else { 75 }); $nvU += $(if ($utilNA) { $null } elseif ($a) { 12 } else { 97 }); $nvP += $(if ($noPow) { $null } elseif ($a) { 38.0 } else { 107.0 }); $nvC += $(if ($a) { 1400 } else { 1900 }); $nvR += $(if ($a) { 0 } else { 4 }) }
+  $cpuA = @($tl | ForEach-Object { $_.cpu }); $coreA = @($tl | ForEach-Object { $_.core }); $gpuA = @($tl | ForEach-Object { $_.gpu })
+  $gpuUseNv = [bool]@($nvU | Where-Object { $null -ne $_ }).Count
+  $gpu = [ordered]@{ utilAvg = (Avg $(if ($gpuUseNv) { $nvU } else { $gpuA })); utilMax = 97 }
+  if ($nvN) {
+    $gpu.tempAvg = Avg $nvT; $gpu.tempMax = 75; $gpu.powerAvg = Avg $nvP
+    $third = [math]::Max(1, [int][math]::Floor($nvC.Count / 3))
+    if ($nvC.Count -ge 6) { $gpu.clockStart = Avg ($nvC[0..($third - 1)]); $gpu.clockEnd = Avg ($nvC[($nvC.Count - $third)..($nvC.Count - 1)]) }
+    $gpu.powerCapPct = R1 (@($nvR | Where-Object { ($_ -band 0x4) -ne 0 }).Count * 100.0 / $nvN); $gpu.thermalPct = 0.0; $gpu.hwSlowPct = 0.0
+  }
+  $clk0 = $gpu.clockStart; $pw0 = $gpu.powerAvg
+  $cpuAvgU = Avg $cpuA; $coreAvgU = Avg $coreA; $usageExS = $null; $tlDrop = @{}; $rsnU = $false; $usageExK = New-Object System.Collections.Generic.List[string]
+  . ([scriptblock]::Create($usTry.Extent.Text))
+  $verd = New-Object System.Collections.ArrayList
+  $clkA = @($tl | ForEach-Object { $_.clk }); $clkStart = $null; $clkEnd = $null
+  . ([scriptblock]::Create($ceAsg.Extent.Text))
+  . ([scriptblock]::Create($ceIf.Extent.Text))
+  return [pscustomobject]@{ k = (@($usageExK) -join ','); exS = $usageExS; gclk = $(if ($gpu.Contains('clockStart')) { '{0}→{1}' -f $gpu.clockStart, $gpu.clockEnd } else { '' }); clk0 = $clk0
+    pw = $gpu.powerAvg; pw0 = $pw0; cclk = $(if ($null -ne $clkStart) { '{0}→{1}' -f $clkStart, $clkEnd } else { '' }); verd = $verd.Count; util = $gpu.utilAvg; core = $coreAvgU; cap = $gpu.powerCapPct }
+}
+# NVIDIA·40초·다른 창 10~15초: 모두 다시 냄(그래픽 클럭 처음·끝은 다른 창 때 1400 을 빼 1900 그대로, CPU 클럭 처음·끝도 남는 기록 32개로)
+$uA = UsageCase 40 (10..15) 40 $false
+Expect ($uA.k -eq 'gu,tmp,pw,gclk,rsn,cclk' -and $uA.exS -eq 8 -and $uA.gclk -eq '1900→1900' -and $uA.clk0 -lt 1850 -and $uA.cclk -eq '4400→4400' -and $uA.verd -eq 0 -and $uA.util -eq 97 -and $uA.core -eq 92 -and $uA.pw -eq 107 -and $uA.cap -eq 100) ('NVIDIA: 모두 다시 냄 (다시 낸 것 {0}, 뺀 기록 {1}, 그래픽 클럭 {2}(전체 처음 {3}), CPU 클럭 {4}, 그래픽 {5}% · 바쁜 코어 {6}% · 전력 {7}W · 전력 한도 {8}%)' -f $uA.k, $uA.exS, $uA.gclk, $uA.clk0, $uA.cclk, $uA.util, $uA.core, $uA.pw, $uA.cap)
+# NVIDIA 아님: 그래픽 사용률(성능 카운터)·CPU 클럭 처음·끝만
+$uB = UsageCase 40 (10..15) 0 $false
+Expect ($uB.k -eq 'gu,cclk' -and $uB.exS -eq 8 -and $uB.gclk -eq '' -and $uB.util -eq 97 -and $uB.cclk -eq '4400→4400') ('NVIDIA 아님: 그래픽 사용률·CPU 클럭만 (다시 낸 것 {0}, 그래픽 {1}%, CPU 클럭 {2})' -f $uB.k, $uB.util, $uB.cclk)
+# nvidia-smi 사용률 [N/A]·남는 줄 3개: 그래픽 사용률은 성능 카운터로 다시 내고 온도·전력·클럭 제한은 전체 그대로, 그래픽 클럭 처음·끝(다른 창 때가 섞임)은 뺌
+$uC = UsageCase 20 (3..5) 8 $true
+Expect ($uC.k -eq 'gu' -and $uC.exS -eq 5 -and $uC.gclk -eq '' -and $null -ne $uC.clk0 -and $uC.pw -eq $uC.pw0 -and $uC.cclk -eq '') ('nvidia-smi 줄이 적음: 그래픽 사용률만 다시 내고 그래픽 클럭 처음·끝은 뺌 (다시 낸 것 {0}, 그래픽 클럭 {1}(전에 {2}), 전력 {3}W(전체 {4}W))' -f $uC.k, $uC.gclk, $uC.clk0, $uC.pw, $uC.pw0)
+# 남는 nvidia-smi 줄이 딱 5개: 온도·전력·클럭 제한은 다시 내지만 그래픽 클럭 처음·끝(6줄 필요)은 뺌
+$uD = UsageCase 20 (5..15) 18 $false
+Expect ($uD.k -eq 'gu,tmp,pw,rsn' -and $uD.exS -eq 13 -and $uD.gclk -eq '' -and $null -ne $uD.clk0 -and $uD.pw -eq 107 -and $uD.cap -eq 100) ('남는 줄 5개: 온도·전력·클럭 제한만, 그래픽 클럭 처음·끝은 뺌 (다시 낸 것 {0}, 그래픽 클럭 {1}(전에 {2}), 전력 {3}W, 전력 한도 {4}%)' -f $uD.k, $uD.gclk, $uD.clk0, $uD.pw, $uD.cap)
+# 그래픽 사용률 값이 없는 PC(NVIDIA 아님·성능 카운터 없음): 그래픽 사용률은 다시 냈다고 하지 않음
+$uE = UsageCase 40 (10..15) 0 $false $true
+Expect ($uE.k -eq 'cclk' -and $uE.exS -eq 8 -and $null -eq $uE.util) ('그래픽 사용률이 없으면 gu 없음 (다시 낸 것 {0}, 그래픽 {1})' -f $uE.k, $uE.util)
+# 전력 값이 없는 그래픽카드(nvidia-smi 전력 [N/A] - GT 710·730·노트북 등): 온도는 다시 내지만 전력은 다시 냈다고 하지 않음
+$uF = UsageCase 40 (10..15) 40 $false $false $true
+Expect ($uF.k -eq 'gu,tmp,gclk,rsn,cclk' -and $null -eq $uF.pw) ('전력 값이 없으면 pw 없음 (다시 낸 것 {0}, 전력 {1})' -f $uF.k, $uF.pw)
+# 콘솔의 다른 창 판정 문구(프로그램 줄을 그대로 꺼내 돌림): 전력은 다시 냈을 때만 '사용률·전력'
+$uwAsg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$uW' }, $true)
+$awIf = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$null -ne $awayS -and $awayS -ge 3' }, $true)
+function AwayV([string]$k, [bool]$withFps) {
+  $usageExK = New-Object System.Collections.Generic.List[string]; foreach ($x in @($k -split ',' | Where-Object { $_ })) { $usageExK.Add($x) }
+  $usageExS = 8; $awayS = 6; $fps = $(if ($withFps) { @{ exS = 2.0 } } else { $null }); $verd = New-Object System.Collections.ArrayList
+  . ([scriptblock]::Create($uwAsg.Extent.Text)); . ([scriptblock]::Create($awIf.Extent.Text))
+  return (@($verd) -join ' / ')
+}
+$vA = $(if ($uwAsg -and $awIf) { AwayV $uA.k $true } else { '' }); $vB = $(if ($uwAsg -and $awIf) { AwayV $uB.k $true } else { '' })
+$vF = $(if ($uwAsg -and $awIf) { AwayV $uF.k $false } else { '' })
+Expect ($vA -match '- FPS·1% 최저·끊김·사용률·전력은 그 시간을 빼고 계산했어요' -and $vB -match '- FPS·1% 최저·끊김·사용률은 그 시간을 빼고 계산했어요' -and $vF -match '- 사용률은 그 시간을 빼고 계산했어요\. ') ('콘솔 다른 창 판정: 다시 낸 것만(NVIDIA 사용률·전력, NVIDIA 아님 사용률, 전력 값 없음·FPS 없음 사용률) ({0} | {1} | {2})' -f $vA, $vB, $vF)
+
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail) { Write-Output ('계산 비교 {0}개 실패' -f $fail); exit 1 }
 Write-Output '계산 비교 모두 통과'

@@ -1812,7 +1812,8 @@ var GT_KEY = 'pcbang_games_v1';
 var FPSDB_KEY = 'pcbang_fpsdb_v1';
 var fpsdb = (function () { var x = store.get(FPSDB_KEY, []); return Array.isArray(x) ? x : []; })();
 function resKeyOf(h) { return h >= 2000 ? '2160' : h >= 1400 ? '1440' : h ? '1080' : ''; }
-function fpsAway(g) { return g.awayS > 0 && g.durationS > 0 && g.awayS > g.durationS * 0.15; }
+// 게임 창을 내려 둔 시간이 길면 실측 FPS 데이터에 넣지 않음. 점검 프로그램이 그 시간의 프레임을 빼고 계산한 결과(fps.exS 있음)는 절반까지 괜찮음
+function fpsAway(g) { return g.awayS > 0 && g.durationS > 0 && g.awayS > g.durationS * (g.fps && g.fps.exS != null ? 0.5 : 0.15); }
 function fpsRec(g) {
   if (!g || !g.fps || !(g.fps.avg > 0) || fpsAway(g)) return null;
   var gm = gtGpuMatch(g), cm = matchCpu(g.cpuName || '');
@@ -1825,14 +1826,15 @@ function fpsRec(g) {
 function gtGpuMatch(g) { var vg = g.gpu && g.gpu.vramTotal ? Math.round(g.gpu.vramTotal / 1024) : 0; return (vg ? matchGpu((g.gpuName || '') + ' ' + vg + 'GB') : null) || matchGpu(g.gpuName || ''); }
 // 게임·드라이버 FPS 제한에 붙어 있는지 (game-test.ps1 판정과 같은 기준, 그래픽이 꽉 차지 않았을 때):
 // 흔한 상한값·모니터 주사율·리플렉스/G-SYNC 자동 제한(주사율 - 주사율²/3600: 144Hz→138) ±2.5fps,
-// 목록에 없는 값(117·141 등)이라도 점검 프로그램이 프레임 시간이 거의 일정하다고 본 값(capFps, GPU Busy 85% 이상이면 그래픽 한계일 수 있어 뺌)
+// 목록에 없는 값(117·141 등)이라도 점검 프로그램이 프레임 시간이 거의 일정하다고 본 값(capFps). 둘 다 GPU Busy 90% 이상이면 그래픽 한계일 수 있어 뺌
+// (그래픽 병목 기준과 같게 - 85~90% 는 그래픽에 여유가 있어 제한으로 봄)
 function capOf(g) {
-  if (!g || !g.fps || !(g.fps.avg > 0) || (g.gpu && g.gpu.utilAvg >= 90)) return null;
+  if (!g || !g.fps || !(g.fps.avg > 0) || (g.gpu && g.gpu.utilAvg >= 90) || g.gpuBusyPct >= 90) return null;
   var hz = g.hz > 0 ? g.hz : null, list = [60, 75, 100, 120, 144, 165, 200, 240, 300, hz];
   if (hz > 60) list.push(Math.round(hz - hz * hz / 3600));
   for (var i = 0; i < list.length; i++) if (list[i] && Math.abs(g.fps.avg - list[i]) < 2.5) return list[i];
   var cf = g.fps.capFps;
-  return cf >= 20 && cf <= 1000 && !(g.gpuBusyPct >= 85) ? Math.round(cf) : null;
+  return cf >= 20 && cf <= 1000 && !(g.gpuBusyPct >= 90) ? Math.round(cf) : null;
 }
 function cleanFpsRec(r) {
   if (!r || typeof r !== 'object') return null;
@@ -1964,7 +1966,9 @@ function sanitizeGame(o) {
     kind: 'game', seat: o.seat == null ? '' : String(o.seat).slice(0, 20), computer: str(o.computer).slice(0, 40), time: str(o.time).slice(0, 20), durationS: num(o.durationS),
     // until: 멈출 때까지 측정, trimS: 끝내려고 게임에서 나온 마지막 몇 초를 계산에서 뺀 것, tlStep: 시간별 그래프 한 칸이 몇 초인지(긴 측정은 묶어서 보냄)
     until: o.until === true, trimS: num(o.trimS), tlStep: Math.max(1, Math.min(3600, Math.round(num(o.tlStep) || 1))),
-    app: str(o.app), admin: o.admin === true, pmUsed: o.pmUsed === true, pmNote: str(o.pmNote), awayS: num(o.awayS),
+    app: str(o.app), admin: o.admin === true, pmUsed: o.pmUsed === true, pmNote: str(o.pmNote), awayS: num(o.awayS), usageExS: num(o.usageExS),
+    // usageExK: 게임 창이 맨 앞이던 때만으로 다시 낸 것(gu 그래픽 사용률, tmp·pw 그래픽 온도·전력 평균, gclk·cclk 그래픽·CPU 클럭 처음·끝, rsn 클럭 제한 시간)
+    usageExK: (Array.isArray(o.usageExK) ? o.usageExK.slice(0, 12) : []).filter(function (x, i, a) { return ['gu', 'tmp', 'pw', 'gclk', 'cclk', 'rsn'].indexOf(x) >= 0 && a.indexOf(x) === i; }),
     pmMode: o.pmMode === 'live' || o.pmMode === 'file' ? o.pmMode : null, pmCalc: o.pmCalc === 'cs' || o.pmCalc === 'ps' ? o.pmCalc : null,
     cpuName: str(o.cpuName), gpuName: str(o.gpuName), ramGB: num(o.ramGB), hz: num(o.hz), resW: num(o.resW), resH: num(o.resH),
     // hz·resW·resH: 측정 중 게임 화면 모드(전체 화면 게임이 바꾼 값), hzMax: 그 해상도에서 모니터 최고 주사율(못 찾으면 어느 해상도든 최고), hzMaxAny: 어느 해상도든 최고
@@ -1975,7 +1979,7 @@ function sanitizeGame(o) {
     bg: (Array.isArray(o.bg) ? o.bg : o.bg && typeof o.bg === 'object' ? [o.bg] : []).filter(function (b) { return b && typeof b === 'object' && b.name; }).slice(0, 8).map(function (b) { var r = pick(b, ['cpu', 'enc', 'fps']); r.name = String(b.name).slice(0, 60); r.label = str(b.label).slice(0, 40); r.ac = b.ac === true || GT_AC_RX.test(r.name); return r; }),
     // 프로그램별 CPU 를 어떻게 셌는지: perf 성능 카운터, proc 프로세스 목록(성능 카운터 고장 - 보호된 프로그램이 빠질 수 있음), none 못 셈, nogame 게임을 못 찾아 안 셈
     bgCpu: ['perf', 'proc', 'none', 'nogame'].indexOf(o.bgCpu) >= 0 ? o.bgCpu : null,
-    fps: o.fps && typeof o.fps === 'object' ? pick(o.fps, ['frames', 'avg', 'low1', 'low01', 'p50ms', 'p99ms', 'maxms', 'stutters', 'stutterPerMin', 'stutterTimePct', 'below60Pct', 'smoothPct', 'roughPct', 'freezeN', 'freezeMaxMs', 'pauseS', 'capFps']) : null,
+    fps: o.fps && typeof o.fps === 'object' ? pick(o.fps, ['frames', 'avg', 'low1', 'low01', 'p50ms', 'p99ms', 'maxms', 'stutters', 'stutterPerMin', 'stutterTimePct', 'below60Pct', 'smoothPct', 'roughPct', 'freezeN', 'freezeMaxMs', 'pauseS', 'capFps', 'exS']) : null,
     gpuBusyPct: num(o.gpuBusyPct), cpuBusyPct: num(o.cpuBusyPct), bottleneck: str(o.bottleneck),
     // PresentMon 표시 정보: 표시 방식·수직 동기화·찢김 허용·화면에 못 나간 프레임·애니메이션 오차
     present: o.present && typeof o.present === 'object' ? (function (x) { var r = pick(x, ['modePct', 'droppedPct', 'displayedFps', 'animErrMs']); r.mode = /^[A-Za-z :]{3,60}$/.test(x.mode || '') ? x.mode : ''; r.vsync = typeof x.vsync === 'boolean' ? x.vsync : null; r.tearing = typeof x.tearing === 'boolean' ? x.tearing : null; return r; })(o.present) : null,
@@ -2056,6 +2060,8 @@ function presentModeKo(m) {
 function gtBgName(b) { return b.name + (b.label ? '(' + b.label + ')' : ''); }
 function gtBgList(g, f, k, unit) { return (g.bg || []).filter(f).slice(0, 3).map(function (b) { return gtBgName(b) + ' ' + (unit === 'fps' ? '약 ' + Math.round(b[k]) + 'fps' : fmt(b[k]) + unit); }).join(', '); }
 function gtNoData(g) { return !g.fps && g.cpu.avg == null && g.gpu.utilAvg == null; }
+// 게임 창이 맨 앞이던 때만으로 다시 낸 것인지(usageExK) - 안내 문구가 다시 낸 것만 말하게
+function ukHas(g, k) { return Array.isArray(g.usageExK) && g.usageExK.indexOf(k) >= 0; }
 function gtProblems(g) {
   var out = [];
   var e = gtExpect(g);
@@ -2099,7 +2105,7 @@ function gtProblems(g) {
   var fzN = g.fps ? g.fps.freezeN : null, fzMs = g.fps ? g.fps.freezeMaxMs : null, fzEx = '';
   if (g.frz1N > 0 && fzN > g.frz1N) { fzEx = ', 게임 창을 내려 둔 때 ' + (fzN - g.frz1N) + '번은 뺌'; fzN = g.frz1N; if (g.frz1Ms > 0) fzMs = g.frz1Ms; }
   if (g.fps && g.fps.freezeN >= 1) out.push({ id: 'gt-freeze', lv: frzAway ? 'warn' : 'bad', t: '게임 화면이 1초 넘게 멈춤 ' + fzN + '번 (가장 길게 ' + fmt(fzMs / 1000, 1) + '초' + fzEx + ')', short: '화면 멈춤', fix: frzAllAway ? '1초 넘게 멈춘 때는 모두 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요. 게임만 하면서 다시 재면 확실해요.' : frzAway ? '측정 중 게임 창을 내려 둔(Alt+Tab) 시간이 있어요. 그때 멈춘 거라면 문제 아니에요. 게임만 하면서 다시 재 보세요.' : '저장 장치(노하드면 서버 디스크·네트워크), 램 부족, 그래픽 드라이버 오류를 확인하세요. 이벤트 뷰어(Windows 로그 → 시스템)에 \'디스플레이 드라이버 응답 중지\'(nvlddmkm·amdkmdag) 기록이 있으면 드라이버를 다시 설치하세요.' });
-  if (away) out.push({ id: 'gt-away', lv: 'warn', t: '측정 중 ' + g.awayS + '초 동안 게임 창이 맨 앞에 없었음', short: '측정 중 다른 창', fix: 'Alt+Tab 등으로 다른 창을 보면 그동안 FPS·사용률이 낮게 기록돼요. 측정 중에는 게임만 하고 다시 재세요.' + (fpsAway(g) ? ' 이 기록은 실측 FPS 데이터에 넣지 않았어요.' : '') });
+  if (away) out.push({ id: 'gt-away', lv: 'warn', t: '측정 중 ' + g.awayS + '초 동안 게임 창이 맨 앞에 없었음', short: '측정 중 다른 창', fix: (g.fps && g.fps.exS != null && g.usageExS != null ? 'Alt+Tab 등으로 다른 창을 본 동안은 FPS·1% 최저·끊김·' + (ukHas(g, 'pw') ? '사용률·전력' : '사용률') + ' 계산에서 뺐어요(그래프에는 그대로 나와요).' : g.fps && g.fps.exS != null ? 'Alt+Tab 등으로 다른 창을 본 동안의 프레임은 FPS·1% 최저·끊김 계산에서 뺐지만 사용률·온도에는 섞였을 수 있어요.' : g.usageExS != null ? 'Alt+Tab 등으로 다른 창을 본 동안은 ' + (ukHas(g, 'pw') ? '사용률·전력' : '사용률') + ' 계산에서 뺐어요' + (g.fps ? '(FPS는 그동안 낮게 기록됐을 수 있어요).' : '.') : 'Alt+Tab 등으로 다른 창을 보면 그동안 FPS·사용률이 낮게 기록돼요.') + ' 측정 중에는 게임만 하고 다시 재세요.' + (fpsAway(g) ? ' 이 기록은 실측 FPS 데이터에 넣지 않았어요.' : '') });
   if (g.fps && g.fps.roughPct >= 10) out.push({ id: 'gt-rough', lv: 'warn', t: '프레임 시간이 고르지 않음 (8ms 넘게 튄 프레임 ' + fmt(g.fps.roughPct, 1) + '%)', short: '프레임 불균일', fix: '평균 FPS가 높아도 화면이 덜컥거려 보여요. 게임 FPS 제한을 모니터 주사율 근처로 걸거나, 백그라운드 프로그램·전원 옵션(고성능)을 확인하세요.' });
   // 1% 최저가 평균의 절반 미만: 평균은 높아도 순간 급락(점검 프로그램 판정과 같은 기준)
   if (g.fps && g.fps.low1 > 0 && g.fps.avg > 0 && g.fps.low1 < g.fps.avg * 0.5) out.push({ id: 'gt-dip', lv: 'warn', t: '1% 최저 ' + fmt(g.fps.low1) + 'fps가 평균(' + fmt(g.fps.avg) + 'fps)의 절반 미만', short: '순간 프레임 급락', fix: '평균은 괜찮아도 순간적으로 프레임이 크게 떨어져요. 저장 장치(노하드면 서버 디스크·네트워크), 램 사용량, 백그라운드 프로그램, 게임을 처음 켰을 때의 셰이더 컴파일 여부를 확인하세요.' });
@@ -2206,6 +2212,13 @@ function renderGameDetail() {
   var pr = gtProblems(g);
   var h = '<div class="card stack"><div class="row between"><div class="h2">' + esc(name) + ' <span class="small muted">' + esc(g.app) + '</span></div><span class="small muted">' + esc(g.time) + ' · ' + durTxt(g.durationS) + (g.until ? ' (멈출 때까지)' : '') + ' · ' + esc(g.seat ? g.seat + '번 좌석' : g.computer) + '</span></div>';
   if (g.trimS > 0) h += '<div class="xs muted">측정을 끝내려고 게임에서 나온 마지막 ' + fmt(g.trimS) + '초는 빼고 계산했어요.</div>';
+  if (g.fps && g.fps.exS > 0) h += '<div class="xs muted">게임 창을 내려 둔(Alt+Tab) 때를 앞뒤로 넉넉히 잡아 ' + fmt(g.fps.exS, 1) + '초는 FPS·1% 최저·끊김 계산에서 뺐어요(멈춘 횟수·그래프는 그대로).</div>';
+  if (g.usageExS > 0) {
+    // 실제로 다시 낸 것만(NVIDIA 가 아니면 온도·전력·클럭 제한이 없고, 남는 기록이 모자라면 클럭 처음·끝은 안 냄). 모두 받침으로 끝나 '은'
+    var uU = ukHas(g, 'gu') ? 'CPU·그래픽' : 'CPU', uC = ukHas(g, 'cclk') && ukHas(g, 'gclk') ? 'CPU·그래픽' : ukHas(g, 'cclk') ? 'CPU' : ukHas(g, 'gclk') ? '그래픽' : '';
+    var uT = uU + ' 사용률' + (uC ? '과 ' + (uC === uU ? '' : uC + ' ') + '클럭(처음·끝)' : '') + (ukHas(g, 'tmp') || ukHas(g, 'pw') ? ', 그래픽 ' + (ukHas(g, 'tmp') && ukHas(g, 'pw') ? '온도·전력' : ukHas(g, 'tmp') ? '온도' : '전력') + ' 평균' : '') + (ukHas(g, 'rsn') ? ', 클럭 제한 시간' : '');
+    h += '<div class="xs muted">' + uT + (g.fps && g.fps.exS > 0 ? '도' : '은') + ' 게임 창이 맨 앞이던 때만으로 계산했어요(최고값·그래프는 전체).</div>';
+  }
   if (g.fps) h += '<div class="row sumrow">' + stat(fmt(g.fps.avg), '평균 fps') + stat(fmt(g.fps.low1), '1% 최저 fps') + stat(fmt(g.fps.low01), '0.1% 최저 fps') + stat(fmt(g.fps.p99ms, 1) + 'ms', '상위 1% 프레임 시간') + stat(fmt(g.fps.stutters), '끊김(긴 프레임)') + (g.hz ? stat(g.hz + 'Hz', g.hzMax ? '게임 화면 (' + (g.hzMaxAny > g.hzMax ? '이 해상도 최고 ' + g.hzMax + 'Hz · 모니터 최고 ' + g.hzMaxAny : '모니터 최고 ' + g.hzMax) + 'Hz' + (g.hzDesk && g.hzDesk !== g.hz ? ' · 바탕 화면 ' + g.hzDesk + 'Hz' : '') + ')' : '모니터') : '') + '</div>';
   else h += '<div class="warnbox">FPS는 측정되지 않았어요' + (g.pmNote ? ': ' + esc(g.pmNote) : '') + (g.admin || /관리자/.test(g.pmNote) ? '' : ' (관리자 권한으로 실행해야 FPS를 잴 수 있어요)') + '</div>';
   // 같은 좌석(또는 PC)·같은 게임의 바로 이전 테스트와 비교 (설정 변경 전후 효과 확인용)
@@ -2213,6 +2226,8 @@ function renderGameDetail() {
   if (prev && g.fps && prev.fps) {
     var d = function (now, before, unit, better, dp) { if (now == null || before == null) return '-'; var diff = now - before, pct = before ? Math.round(diff / before * 100) : 0, good = better === 'up' ? diff > 0 : diff < 0; return '<b style="color:' + (diff === 0 ? 'var(--muted)' : good ? 'var(--ok)' : 'var(--bad)') + '">' + (diff > 0 ? '+' : '') + fmt(diff, dp != null ? dp : unit === 'ms' ? 1 : 0) + unit + (pct ? ' (' + (pct > 0 ? '+' : '') + pct + '%)' : '') + '</b>'; };
     // 끊김은 테스트 길이가 달라도 비교되게 분당으로, 입력 지연·표시 방식·수직 동기화·못 나간 프레임은 둘 다 있을 때만
+    // 한쪽만 게임 창을 내려 둔 때의 프레임을 빼고 계산했고(fps.exS) 다른 쪽(예전 점검 프로그램 결과)에 다른 창 시간이 있으면 그대로 비교하기 어려움
+    var exMix = (prev.fps.exS != null) !== (g.fps.exS != null) && (prev.fps.exS != null ? g : prev).awayS >= 3;
     var sa = gtSpm(prev), sb = gtSpm(g), la = prev.latency ? prev.latency.med : null, lb = g.latency ? g.latency.med : null;
     var ma = prev.present && prev.present.mode ? presentModeKo(prev.present.mode) : '', mb = g.present && g.present.mode ? presentModeKo(g.present.mode) : '';
     var va = prev.present ? prev.present.vsync : null, vb = g.present ? g.present.vsync : null, da = prev.present ? prev.present.droppedPct : null, db2 = g.present ? g.present.droppedPct : null;
@@ -2222,7 +2237,7 @@ function renderGameDetail() {
       (va != null && vb != null && va !== vb ? ' · 수직 동기화 ' + (va ? '켜짐' : '꺼짐') + ' → ' + (vb ? '켜짐' : '꺼짐') : '') +
       (da != null && db2 != null && (da >= 1 || db2 >= 1) ? ' · 화면에 못 나간 프레임 ' + fmt(da, 1) + '→' + fmt(db2, 1) + '%' : '') +
       (prev.hz && g.hz && prev.hz !== g.hz && prev.hzMax && g.hzMax ? ' · 게임 화면 ' + prev.hz + '→' + g.hz + 'Hz' : '');
-    h += '<div class="note"><b>이전 테스트(' + esc(prev.time) + (prev.durationS && g.durationS && prev.durationS !== g.durationS ? ', ' + durTxt(prev.durationS) + ' → 이번 ' + durTxt(g.durationS) : '') + ')와 비교</b> · 평균 ' + fmt(prev.fps.avg) + '→' + fmt(g.fps.avg) + 'fps ' + d(g.fps.avg, prev.fps.avg, '', 'up') + ' · 1% 최저 ' + fmt(prev.fps.low1) + '→' + fmt(g.fps.low1) + ' ' + d(g.fps.low1, prev.fps.low1, '', 'up') + more + (g.gpu.tempMax != null && prev.gpu.tempMax != null ? ' · 그래픽 최고 온도 ' + prev.gpu.tempMax + '→' + g.gpu.tempMax + '°C' : '') + '<div class="xs">맵·인원·교전 양이 다르면 차이가 날 수 있어요. 같은 모드에서 2판 이상 재서 비교하세요.</div></div>';
+    h += '<div class="note"><b>이전 테스트(' + esc(prev.time) + (prev.durationS && g.durationS && prev.durationS !== g.durationS ? ', ' + durTxt(prev.durationS) + ' → 이번 ' + durTxt(g.durationS) : '') + ')와 비교</b> · 평균 ' + fmt(prev.fps.avg) + '→' + fmt(g.fps.avg) + 'fps ' + d(g.fps.avg, prev.fps.avg, '', 'up') + ' · 1% 최저 ' + fmt(prev.fps.low1) + '→' + fmt(g.fps.low1) + ' ' + d(g.fps.low1, prev.fps.low1, '', 'up') + more + (g.gpu.tempMax != null && prev.gpu.tempMax != null ? ' · 그래픽 최고 온도 ' + prev.gpu.tempMax + '→' + g.gpu.tempMax + '°C' : '') + '<div class="xs">' + (exMix ? '한쪽만 게임 창을 내려 둔(Alt+Tab) 때를 빼고 계산한 결과라 평균·1% 최저·끊김은 그대로 비교하기 어려워요. ' : '') + '맵·인원·교전 양이 다르면 차이가 날 수 있어요. 같은 모드에서 2판 이상 재서 비교하세요.</div></div>';
   }
   if (e && e.peer) h += '<div class="small">같은 부품(그래픽+CPU' + (g.resH ? '·' + resKeyOf(g.resH) + 'p' : '') + ') 다른 실측 ' + e.peer.n + '회 중간값 ' + fmt(e.peer.avg) + 'fps' + (e.peer.capped ? '(FPS 제한 걸린 기록)' : '') + (e.peer.low1 ? ' · 1% 최저 ' + fmt(e.peer.low1) : '') + (g.fps ? ' → 이번 ' + fmt(g.fps.avg) + 'fps' : '') + '</div>';
   h += '<div class="row sumrow">' + stat(esc(g.bottleneck || '-'), '병목') + stat((g.cpu.avg != null ? g.cpu.avg + '%' : '-'), 'CPU 평균 (바쁜 코어 ' + (g.cpu.coreAvg != null ? g.cpu.coreAvg + '%' : '-') + ')') + stat((g.gpu.utilAvg != null ? g.gpu.utilAvg + '%' : '-'), '그래픽 사용률') + (g.gpu.tempMax != null ? stat(g.gpu.tempMax + '°C', '그래픽 최고 온도') : '') + stat((g.mem.max != null ? g.mem.max + '%' : '-'), '메모리 최고') + (g.disk && g.disk.latAvg != null ? stat(fmt(g.disk.latAvg, 1) + 'ms', '저장 장치 응답 평균 (최고 ' + ms1(g.disk.latMax) + 'ms)') : '') + '</div>';
