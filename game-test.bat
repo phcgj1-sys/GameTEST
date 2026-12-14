@@ -1,7 +1,9 @@
 @echo off
 setlocal
 rem PC-bang real game test: records FPS (PresentMon), CPU/GPU load, GPU temp and ping while you play.
-rem Usage: game-test.bat   or   game-test.bat -Seconds 120 -Seat 23 -Share \\SERVER\pcbang
+rem Usage: game-test.bat   or   game-test.bat -Seconds 120 -Seat 23 -Share \\SERVER\pcbang   or   game-test.bat -UntilStop
+rem Diagnostic log (steps and per-second values, for when the game or this program freezes): %TEMP%\pcbang-game-test-log.txt
+rem With a share folder (-Share or share= in pc-check.config) a copy is also written there every 10 seconds
 rem Works from a local folder, a \\SERVER\share path, or a mapped drive (Z:): the admin window cannot see
 rem drive letters mapped by the user, so the mapped path is turned into its \\SERVER\share form before elevating.
 title PC game test
@@ -36,7 +38,7 @@ echo Admin rights refused: continuing without FPS capture.
 rem Only the program windows are shown: the console stays hidden (it comes back by itself with -NoGui or if windows cannot open)
 set "PCB_BAT=1"
 powershell -NoProfile -ExecutionPolicy Bypass %PCB_HIDE% -File "%PCB_PS1%" %*
-if errorlevel 1 start "PC game test" cmd /k "echo game-test.ps1 stopped with an error. To see why, open a command prompt in this folder and run: game-test.bat -NoGui"
+if errorlevel 1 start "PC game test" cmd /k "echo game-test.ps1 stopped with an error. To see why, open a command prompt in this folder and run: game-test.bat -NoGui - the end of the log file pcbang-game-test-log.txt in the TEMP folder may show where it stopped"
 exit /b 0
 :noscript
 if /i "%~1"=="-PcbElevated" exit /b 1

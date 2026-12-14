@@ -12,6 +12,9 @@ if (-not $Script) { $Script = Join-Path $simDir '../../pc-check.ps1' }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('pcsim_' + $Scenario + '_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $bin = Join-Path $work 'bin'; $share = Join-Path $work 'share'
 New-Item -ItemType Directory -Path $work, $bin, $share, (Join-Path $work 'home/Desktop'), (Join-Path $work 'win') -Force | Out-Null
+# 검사(check-sim)가 시간 초과로 이 실행을 강제로 끝내도 작업 폴더를 지울 수 있게 경로를 남김. 오류로 끝나도 맨 끝 finally 에서 지움
+if ($Out) { [IO.File]::WriteAllText($Out + '.work', $work) }
+try {
 if ($Scenario -ne 'amd') { Copy-Item (Join-Path $simDir 'fake-nvidia-smi.py') (Join-Path $bin 'nvidia-smi.exe') }
 Copy-Item (Join-Path $simDir 'fake-clip.sh') (Join-Path $bin 'clip.exe')
 & chmod +x (Join-Path $bin '*')
@@ -238,3 +241,8 @@ $clip = ''; if (Test-Path $env:CLIP_OUT) { $clip = ([IO.File]::ReadAllText($env:
 $outObj = [pscustomobject]@{ scenario = 'pc-' + $Scenario; exit = $exitCode; secs = [math]::Round($sw.Elapsed.TotalSeconds, 1); work = $work; resultFile = [bool]$o; code = $txt; shareSame = ($txt -and $shareTxt -eq $txt); clipSame = ($txt -and $clip -eq $txt); errors = $errs; console = ([IO.File]::ReadAllText($con)); json = $o }
 $js = $outObj | ConvertTo-Json -Depth 10
 if ($Out) { [IO.File]::WriteAllText($Out, $js) } else { $js }
+} finally {
+  # 오류로 끝나도 작업 폴더(가짜 명령·결과 파일·공유 폴더)는 지움. GTSIM_KEEP=1 이면 남김(실패 원인 볼 때)
+  try { $lis.Stop() } catch {}
+  if (-not $env:GTSIM_KEEP) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}

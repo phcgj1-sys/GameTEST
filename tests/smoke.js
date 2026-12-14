@@ -601,7 +601,7 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     const i = await pK.$$eval('[data-gt]', els => els.findIndex(e => /12-13 10:00/.test(e.innerText)));
     await pK.click('[data-gt="' + i + '"]');
     const d = await pK.innerText('#gtDetail'), foc = await pK.evaluate(() => document.activeElement && document.activeElement.dataset.gt);
-    const want = ['300초 → 이번 60초', '분당 끊김 2.0→4.0', '입력 지연 62→21ms', '표시 방식 창 모드(복사, 느림) → 전체 화면급(독립 플립)', '수직 동기화 켜짐 → 꺼짐'];
+    const want = ['5분 → 이번 1분', '분당 끊김 2.0→4.0', '입력 지연 62→21ms', '표시 방식 창 모드(복사, 느림) → 전체 화면급(독립 플립)', '수직 동기화 켜짐 → 꺼짐'];
     const miss = want.filter(w => d.indexOf(w) < 0);
     ok(!miss.length && foc === String(i), '이전 테스트와 비교: 분당 끊김·입력 지연·표시 방식·수직 동기화, 목록 초점 유지' + (miss.length ? ' (없음: ' + miss.join(' / ') + ')' : '') + ' (초점 ' + foc + ')');
     // 360px 폰: 게임 중 핑 표가 있어도 가로로 넘치지 않음
@@ -663,11 +663,11 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
       else ok(ra.status === 0, ra.status === 0 ? oa.split('\n').pop() : '윈도우 PowerShell 5.1 호환: ' + oa.slice(0, 600));
     }
 
-    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 31개 동시)
+    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 37개 - 기록 시각이 중요한 7개를 먼저 따로, 나머지는 동시)
     // → 그 결과 코드를 웹 앱에 그대로 넣어 보기(프로그램 → 웹 앱 끝까지). PCB_SKIP_SIM=1 이면 건너뜀
     if (!r.error && !process.env.PCB_SKIP_SIM) {
       const fs = require('fs'), codesF = path.join(require('os').tmpdir(), 'pcb_simcodes_' + process.pid + '.json');
-      const rs = cp.spawnSync(pw, ['-NoProfile', '-File', path.join(__dirname, 'sim', 'check-sim.ps1'), '-CodesOut', codesF], { encoding: 'utf8', timeout: 300000, env: Object.assign({}, process.env, { POWERSHELL_TELEMETRY_OPTOUT: '1' }) });
+      const rs = cp.spawnSync(pw, ['-NoProfile', '-File', path.join(__dirname, 'sim', 'check-sim.ps1'), '-CodesOut', codesF], { encoding: 'utf8', timeout: 420000, env: Object.assign({}, process.env, { POWERSHELL_TELEMETRY_OPTOUT: '1' }) });
       const outS = ((rs.stdout || '') + (rs.stderr || '')).trim();
       let codes = {}; try { codes = JSON.parse(fs.readFileSync(codesF, 'utf8')); } catch (e) {} try { fs.unlinkSync(codesF); } catch (e) {}
       if (/^skip/m.test(outS)) console.log(outS.split('\n')[0]);
@@ -675,25 +675,50 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
         let hd = ''; const bad = [];
         outS.split('\n').forEach(l => { if (/^\[/.test(l)) hd = l.trim(); else if (/FAIL/.test(l)) bad.push(hd + ' ' + l.trim()); });
         ok(rs.status === 0, '프로그램 모의 실행(게임 테스트·PC 점검): ' + (rs.status === 0 ? outS.split('\n').pop() : (bad.join(' / ') || outS.slice(-400)).slice(0, 900)));
-        ok(Object.keys(codes).length === 29, '모의 실행 결과 코드 29개 (' + Object.keys(codes).join(',') + ')');
+        ok(Object.keys(codes).length === 35, '모의 실행 결과 코드 35개 (' + Object.keys(codes).join(',') + ')');
         // 게임 테스트 결과 코드 → 실전 테스트 화면(판정 문구·FPS 못 잰 까닭)
         const GT = {
-          basic: { has: [/끊김 분당/, /평균 fps/], not: [/고칠 것/] },
+          basic: { has: [/끊김 분당/, /평균 fps/, /0번\s*0\.2초 넘게 멈춘 때/, /측정하는 동안 게임 화면이 0\.2초 넘게 멈춘 적이 없어요/, /측정하는 동안 게임 멈춤과 관련된 경고·오류가 없었어요/, /3\.0ms\s*저장 장치 응답 평균 \(최고 3ms\)/], not: [/고칠 것/, /윈도우 이벤트\)/, /일부만 읽었어요|읽지 못했어요|일부만 읽어서|읽지 못해서/] },
+          // 멈춤 기록·윈도우 이벤트: 시각·길이·원인·그때 상태 표, 종류별 판정(드라이버·노하드는 고칠 것), 멈춤과 겹친 저장 장치, 끊김 조언에 겹친 원인
+          freezelog: { has: [/멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 3번 \(게임 창을 내려 둔 때 1번 포함\)/, /0:04\s+1\.5초\s+그래픽 드라이버 오류, 저장 장치 느림·오류\s+CPU 45% · 메모리 56% · 저장 장치 900ms/, /0:11\s+600ms\s+노하드 연결 오류, 저장 장치 느림·오류/, /0:17\s+2\d\dms\s+게임 창이 뒤에 있었음\(Alt\+Tab\), 프로그램 응답 없음, 메모리 부족, CPU 꽉 참/,
+            // '1초 넘게 멈춤'에는 1초 넘게 멈춘 때(0:04) 본 것만, 끊김·급락 조언에는 게임 창이 맨 앞이던 멈춤 전체(0:04·0:11)에서 본 것
+            /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)\n[^\n]*멈춤 기록에서 같은 때 본 것: 그래픽 드라이버 오류 1번, 저장 장치 느림·오류 1번\./, /게임 중 끊김 분당 \d+회\n[^\n]*멈춤 기록에서 같은 때 본 것: 저장 장치 느림·오류 2번, 그래픽 드라이버 오류 1번, 노하드 연결 오류 1번\./,
+            // 종류별 횟수는 같은 초에 여러 줄 남은 것을 한 번으로(드라이버 2줄·WHEA 3줄·CPU 속도 제한 8줄이 각각 같은 초), USB 디스크·관련 없는 이벤트·측정 밖 이벤트는 뺌
+            /고칠 것 측정 중 그래픽 드라이버 오류·응답 중지 1번 \(윈도우 이벤트\)/, /고칠 것 측정 중 노하드\(iSCSI\) 연결 오류 2번 \(윈도우 이벤트\)/, /확인 측정 중 저장 장치 오류 1번 \(윈도우 이벤트\)/, /확인 측정 중 하드웨어 오류 보고\(WHEA\) 1번 \(윈도우 이벤트\)/, /확인 측정 중 프로그램 응답 없음·오류 종료 2번: TslGame\.exe, AdHelper\.exe \(윈도우 이벤트\)/, /확인 측정 중 바이오스\(펌웨어\)가 CPU 속도를 제한함 1번 \(윈도우 이벤트\)/,
+            /확인 게임 화면이 0\.2초 넘게 멈춘 때 1번이 저장 장치 응답이 느려진 때\(최고 900ms\)와 겹침/, /측정 중 윈도우 이벤트 \(게임 멈춤 관련 경고·오류\)/, /0:00\s+하드웨어 오류\(WHEA\)\s*Microsoft-Windows-WHEA-Logger 17 · 경고\s+1\s+A corrected hardware error has occurred\.\n/, /0:01\s+CPU 속도 제한\s*Microsoft-Windows-Kernel-Processor-Power 37 · 경고\s+1\s/, /0:04\s+그래픽 드라이버\s*nvlddmkm 153 · 오류\s+1\s+-/, /0:11\s+노하드\(iSCSI\) 연결\s*iScsiPrt 9 · 오류\s+2\s+Target did not respond/, /0:11\s+저장 장치\s*disk 153 · 경고\s+1\s+The IO operation at logical block address 0x1d0 for Disk 1 /, /저장 장치 응답 평균 \(최고 900ms\)/,
+            // 프로그램 응답 없음은 프로그램별 줄(각자 내용), 게이트웨이가 핑에 답하지 않으면 그것만 알리고 멈춤 원인·상태에는 안 넣음
+            /0:00\s+프로그램 응답 없음·오류\s*Application Hang 1002 · 오류\s+1\s+The program AdHelper\.exe/, /0:18\s+프로그램 응답 없음·오류\s*Application Hang 1002 · 오류\s+1\s+The program TslGame\.exe/,
+            /확인 게임 중 게이트웨이 핑 응답 없음/, /게이트웨이가 핑에 답하지 않아\(공유기·스위치의 핑 차단\) 게이트웨이 핑 손실은 원인으로 보지 않았어요/],
+            not: [/게이트웨이 핑 손실(?!은)/, /CPU 사용률 95% 넘은 때와 겹침/, /DistributedCOM/, /0:09\s+저장 장치/, /0:2\d\s+그래픽 드라이버/, /disk 51/, /일부만 읽었어요|읽지 못했어요|일부만 읽어서|읽지 못해서/] },
+          // 멈춤이 많을 때(20번): Alt+Tab 이 아닌 것부터 긴 것 12개, 1초 넘게 멈춘 것 중 Alt+Tab 이 아닌 3초가 있으면 고칠 것, 이벤트를 일부만 읽었으면 알림
+          frzmany: { has: [/고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 3\.0초, 게임 창을 내려 둔 때 1번은 뺌\)\n[^\n]*멈춤 기록에서 같은 때 본 것: 그래픽 드라이버 오류 1번, 프로그램 응답 없음 1번, 저장 장치 느림·오류 1번\./, /게임 중 끊김 분당 \d+회\n[^\n]*멈춤 기록에서 같은 때 본 것: 그래픽 드라이버 오류 3번, 프로그램 응답 없음 3번, 저장 장치 느림·오류 2번\./,
+            /확인 측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /확인 측정 중 랜카드 연결 끊김·재설정 7번 \(윈도우 이벤트\)/, /고칠 것 측정 중 그래픽 드라이버 오류·응답 중지 1번 \(윈도우 이벤트\)/, /확인 측정 중 바이오스\(펌웨어\)가 CPU 속도를 제한함 1번 \(윈도우 이벤트\)/, /확인 측정 중 프로그램 응답 없음·오류 종료 1번: TslGame\.exe \(윈도우 이벤트\)/, /확인 게임 화면이 0\.2초 넘게 멈춘 때 2번이 저장 장치 응답이 느려진 때\(최고 [\d,]+ms\)와 겹침/,
+            /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 20번 \(게임 창을 내려 둔 때 4번 포함\) — Alt\+Tab 이 아닌 것부터 긴 것 12개/, /0:05\s+4\.0초\s+게임 창이 뒤에 있었음\(Alt\+Tab\)\s+CPU/, /0:15\s+3\.0초\s+그래픽 드라이버 오류, 프로그램 응답 없음, 저장 장치 느림·오류\s+CPU 45% · 메모리 56% · 저장 장치 [\d,]+ms/, /0:26\s+300ms\s+겹친 원인 못 찾음/,
+            /이벤트 로그 서비스가 늦게 답해 윈도우 이벤트 기록을 일부만 읽었어요/, /윈도우 이벤트 기록을 일부만 읽어서/, /0:21\s+랜카드\s*ixgbn 23 · 오류/, /0:25\s+CPU 속도 제한/, /0:18\s+프로그램 응답 없음·오류\s*Application Hang 1002 · 오류/],
+            not: [/확인 게임 화면이 1초 넘게 멈춤/, /Alt\+Tab\) 시간이 있어요/, /0:(0[5-9]|1\d)\s+랜카드/, /Application Error/, /0:1[3-4]\s+\d+ms/] },
+          untilstop: { has: [/\(멈출 때까지\)/, /측정을 끝내려고 게임에서 나온 마지막 \d초는 빼고 계산했어요/, /3초마다 평균 FPS/, /평균 fps/, /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 1번 \(게임 창을 내려 둔 때 1번 포함\)/] },
+          // 게임이 먼저 꺼짐: 꺼진 게임(TslGame)으로 결과, 런처를 보던 마지막 몇 초는 뺌
+          gameexit: { has: [/\(멈출 때까지\)/, /측정을 끝내려고 게임에서 나온 마지막 \d초는 빼고 계산했어요/, /평균 fps/], not: [/GameLauncher/, /게임 창이 맨 앞에 없었음/] },
           copyvsync: { has: [/창 모드\(복사 방식\)로 실행됨/, /수직 동기화\(V-Sync\) 켜짐/, /화면에 못 나간 프레임 2\d%/, /입력 지연\(마우스·키보드→화면\) 중간 \d+ms/] },
           pause: { has: [/5초 넘는 7\.0초는 FPS 계산에서 뺌/, /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 7\.0초\)/] },
           hitch: { has: [/게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)/] },
           longfreeze: { has: [/고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 6\.\d초\)/, /5초 넘는 6\.\d초는 FPS 계산에서 뺌/] },
           capped: { has: [/확인 FPS가 117에 묶여 있음 \(게임 화면 144Hz\)/, /프레임 제한 117fps/], not: [/고칠 것/] },
-          legacy: { has: [/평균 fps/, /끊김 분당 \d+회/, /점검 프로그램 판정 원문 \d+줄/] },
+          // 옛 PresentMon 1.3·1.9·2.0: 6초의 1.5초 멈춤(시각을 측정 시작에 맞춤), 2.0 은 DisplayedTime 0 을 화면에 못 나간 프레임으로
+          legacy: { has: [/평균 fps/, /끊김 분당 \d+회/, /점검 프로그램 판정 원문 \d+줄/, /게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)/, /0:06\s+1\.5초\s+겹친 원인 못 찾음/] },
+          pm19: { has: [/평균 fps/, /게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)/, /0:06\s+1\.5초\s+겹친 원인 못 찾음/] },
+          pm20: { has: [/평균 fps/, /화면에 못 나간 프레임 (19|20)(\.\d)?%/, /화면에 못 나간 프레임 \(표시 1[01]\dfps\)/, /0:06\s+1\.5초\s+겹친 원인 못 찾음/] },
           lowhz: { has: [/고칠 것 게임 화면이 60Hz로 나옴 \(바탕 화면 144Hz, 모니터 최고 144Hz\)/, /게임 화면 \(모니터 최고 144Hz · 바탕 화면 144Hz\)/, /선호하는 재생 빈도/], not: [/FPS가 60에 묶여/, /바탕 화면 주사율이/] },
           hzaway: { has: [/고칠 것 게임 화면이 60Hz로 나옴 \(바탕 화면 144Hz, 모니터 최고 144Hz\)/, /측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/], not: [/FPS가 60에 묶여/] },
           desk60: { has: [/고칠 것 바탕 화면 주사율이 60Hz로 되어 있음 \(모니터 최고 144Hz\)/, /새로 고침 빈도를 144Hz로/, /게임 화면 \(모니터 최고 144Hz\)/], not: [/게임 화면이 60Hz로 나옴/, /선호하는 재생 빈도/, /FPS가 60에 묶여/] },
           stretch: { has: [/고칠 것 게임 해상도 1280x960에서는 60Hz까지만 나옴 \(모니터 최고 144Hz\)/, /크기 조정 수행: GPU/, /게임 화면 \(이 해상도 최고 60Hz · 모니터 최고 144Hz · 바탕 화면 144Hz\)/], not: [/모니터 최고 60Hz/, /FPS가 60에 묶여/] },
           qhdlink: { has: [/고칠 것 바탕 화면과 같은 해상도 2560x1440에서 60Hz까지만 나옴 \(다른 해상도는 144Hz까지\)/, /DP 케이블/, /게임 화면 \(이 해상도 최고 60Hz · 모니터 최고 144Hz\)/], not: [/크기 조정 수행/, /FPS가 60에 묶여/] },
           bgload: { has: [/측정 중 함께 돈 프로그램/, /CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 25%/, /영상 인코더\(녹화·방송\) 사용: NVIDIA Share/, /화면을 계속 그린 프로그램: chrome\(웹 브라우저\) 약 30fps/, /BlackCipher64\.aes/, /넥슨 게임 보안 안티치트/], not: [/CPU를 많이 씀:[^\n]*(vgc|BlackCipher|GameMon)/, /프로세스 목록으로/] },
-          procfail: { has: [/CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 2\d%/, /프로세스 목록으로 셌어요/], not: [/CPU를 많이 씀:[^\n]*(vgc|TslGame|sleep|BlackCipher|GameMon)/] },
+          procfail: { has: [/CPU를 많이 씀: MsMpEng\(Windows 보안 검사\) 2\d%/, /프로세스 목록으로 셌어요/, /윈도우 이벤트 기록을 읽지 못했어요\(이벤트 로그 서비스가 꺼져 있거나 응답 없음\)/], not: [/CPU를 많이 씀:[^\n]*(vgc|TslGame|sleep|BlackCipher|GameMon)/, /게임 멈춤과 관련된 경고·오류가 없었어요/] },
           nogame: { has: [/FPS는 측정되지 않았어요: FPS 측정 도구\(PresentMon\)를 내려받지 못함/, /sleep/], not: [/CPU를 많이 씀/, /TslGame/] },
-          away: { has: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /실측 FPS 데이터에 넣지 않았어요/] },
+          // 돌아온 뒤 첫 프레임 전까지 이어진 4.9초 멈춤도 Alt+Tab(점검 프로그램이 멈추고 처음 잰 기록으로 봄) → 확인·문제 아님, 멈춤 기록은 흐리게
+          away: { has: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /실측 FPS 데이터에 넣지 않았어요/, /확인 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 4\.9초\)\n[^\n]*1초 넘게 멈춘 때는 모두 게임 창을 내려 둔\(Alt\+Tab\) 때라 문제 아니에요/,
+            /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 1번 \(게임 창을 내려 둔 때 1번 포함\)/, /0:02\s+4\.9초\s+게임 창이 뒤에 있었음\(Alt\+Tab\)/], not: [/고칠 것 게임 화면이 1초 넘게 멈춤/, /멈춤 기록에서 같은 때 본 것/] },
           noadmin: { has: [/FPS는 측정되지 않았어요: 관리자 권한이 아님/] },
           nopm: { has: [/FPS는 측정되지 않았어요: FPS 측정 도구\(PresentMon\)를 내려받지 못함/] },
           pmfail: { has: [/FPS는 측정되지 않았어요: PresentMon 을 실행하지 못함/] },
@@ -711,6 +736,30 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
           if (!/7번/.test(li)) miss.push('좌석 7번');
           ok(!miss.length, '모의 결과 → 웹 앱 실전 테스트: ' + k + (miss.length ? ' — 안 맞음: ' + miss.join(' , ') : ''));
           await pg.context().close();
+        }
+        // 예전 점검 프로그램 결과는 게이트웨이가 핑에 답하지 않아도(핑 차단) 멈춤마다 '게이트웨이 핑 손실'(원인·그때 상태)을 붙였음 → 웹 앱이 그릴 때 뺌.
+        // 게이트웨이가 핑에 답한 측정의 손실은 그대로
+        if (codes.freezelog) {
+          const old = JSON.parse(Buffer.from(codes.freezelog.slice(9), 'base64').toString('utf8'));
+          (old.frz || []).forEach(z => { z.why = (z.why || []).concat('net'); z.gw = -1; });
+          const live = JSON.parse(JSON.stringify(old)); live.seat = 8; live.ping.gw = { n: 20, loss: 5, avg: 1, max: 3, jitter: 0.5, spikes: 0 };
+          const det = async o => { const pg = await (await browser.newContext()).newPage(); pg.on('pageerror', e => errs.push('예전 freezelog: ' + e.message)); await pg.goto(URL + '#game'); await pg.waitForTimeout(150);
+            await pg.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, 'PCBANGG1:' + b64(o)); await pg.waitForTimeout(250); const d = await pg.innerText('#gtDetail'); await pg.context().close(); return d; };
+          const d1 = await det(old), d2 = await det(live);
+          const g1 = old.ping.gw.loss >= 100 && !/게이트웨이 핑 손실(?!은)/.test(d1) && /0:04\s+1\.5초\s+그래픽 드라이버 오류, 저장 장치 느림·오류\s+CPU 45% · 메모리 56% · 저장 장치 900ms/.test(d1) && /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)\n[^\n]*멈춤 기록에서 같은 때 본 것: 그래픽 드라이버 오류 1번, 저장 장치 느림·오류 1번\./.test(d1);
+          const g2 = /0:04\s+1\.5초\s+그래픽 드라이버 오류, 저장 장치 느림·오류, 게이트웨이 핑 손실\s+CPU 45% · 메모리 56% · 저장 장치 900ms · 게이트웨이 핑 손실/.test(d2) && /멈춤 기록에서 같은 때 본 것: [^\n]*게이트웨이 핑 손실 1번/.test(d2) && !/원인으로 보지 않았어요/.test(d2);
+          ok(g1 && g2, '예전 결과: 핑에 답하지 않는 게이트웨이의 손실은 멈춤 원인·상태에서 뺌, 답한 게이트웨이의 손실은 그대로 (' + (g1 ? '' : '차단 때 남음 | ') + (g2 ? '' : '답할 때 빠짐 | ') + 'ok)');
+        }
+        // 매장 현황 좌석 줄(시간별 그래프를 뺀 저장 공간 절약본)에서도 멈춤 기록·윈도우 이벤트 판정이 그대로, 새로 고침 뒤에도
+        if (codes.freezelog) {
+          const ps = await (await browser.newContext()).newPage(); ps.on('pageerror', e => errs.push('매장 현황 freezelog: ' + e.message));
+          await ps.goto(URL + '#log'); await ps.waitForTimeout(150);
+          await ps.evaluate(c => { document.querySelector('#shopPaste').value = c; document.querySelector('#shopImportBtn').click(); }, codes.freezelog); await ps.waitForTimeout(250);
+          const prOf = () => ps.evaluate(() => { const r = window.__pcbang.shopRows().find(x => String(x.seat) === '7'); const st = JSON.parse(localStorage.getItem('pcbang_store_v1') || '{}')['seat:7']; const g = st && st.games && st.games[0]; return { pr: r ? r.pr.map(p => p.id + ':' + p.lv).sort().join() : '', lite: !!g && !('tl' in g) && Array.isArray(g.frz) && g.frz.length === 3 && Array.isArray(g.ev) && g.ev.filter(x => x.k === 'app').length === 2 && g.ev.every(x => x.k === 'app' ? x.msg === '' && /^(AdHelper|TslGame)\.exe$/.test(x.exe) : x.msg === '' && !('exe' in x)) }; });
+          const a1 = await prOf(); await ps.reload(); await ps.waitForTimeout(300); const a2 = await prOf();
+          const miss = ['gt-freeze:bad', 'gt-ev-drv:bad', 'gt-ev-iscsi:bad', 'gt-ev-disk:warn', 'gt-ev-whea:warn', 'gt-ev-app:warn', 'gt-ev-cpu:warn', 'gt-frz-disk:warn', 'gt-gwnone:warn'].filter(x => a1.pr.split(',').indexOf(x) < 0);
+          ok(!miss.length && a1.lite && a1.pr === a2.pr, '매장 현황: 멈춤 기록·윈도우 이벤트 판정이 좌석 줄에도·새로 고침 뒤에도 그대로 (' + (miss.length ? '빠짐 ' + miss.join(' ') + ' | ' : '') + (a1.lite ? '' : '저장본 이상 | ') + a1.pr + (a1.pr === a2.pr ? '' : ' → ' + a2.pr) + ')');
+          await ps.context().close();
         }
         // PC 점검 결과 코드 → 내 사양 적용·홈 요약. 노하드의 재부팅·디스크는 참고(note), pc-basic 은 게임 테스트 basic 을 먼저 넣어 같은 그래픽카드 실측 FPS 가 표에 나오는지도
         const PC = {
