@@ -1548,7 +1548,7 @@ function durTxt(v) { var t = Math.round(+v || 0); if (!(t > 0)) return '-'; if (
 function gtLite(g) {
   var c = {}; Object.keys(g).forEach(function (k) { if (k !== 'tl' && k !== 'verdicts' && k !== 'tlCut') c[k] = g[k]; });
   // 멈춤 기록·윈도우 이벤트는 매장 현황 판정에 쓰는 값만(저장 공간. 응답 없음 이벤트는 프로그램 이름 - 이름이 없던 예전 결과는 이름을 찾을 내용 글 - 만 남김)
-  if (Array.isArray(g.frz)) c.frz = g.frz.map(function (z) { return { t: z.t, ms: z.ms, why: z.why, dlat: z.dlat, cpu: z.cpu }; });
+  if (Array.isArray(g.frz)) c.frz = g.frz.map(function (z) { var r = { t: z.t, ms: z.ms, why: z.why, dlat: z.dlat, cpu: z.cpu }; if (z.pop) r.pop = z.pop; return r; });
   if (Array.isArray(g.ev)) c.ev = g.ev.map(function (x) { var r = { k: x.k, lv: x.lv, t: x.t, n: x.n, msg: x.k === 'app' && !x.exe ? x.msg : '' }; if (x.exe) r.exe = x.exe; return r; });
   return c;
 }
@@ -1933,6 +1933,9 @@ function gameIdOf(app) {
 }
 // 안티치트(게임에 필요해서 끄라고 하지 않음) — 점검 프로그램 목록과 같게, 게임가드·넥슨 게임 보안은 .des·.aes 확장자가 붙어 보임
 var GT_AC_RX = /^(vgc|vgtray|BEService|BEService_x64|EasyAntiCheat|EasyAntiCheat_EOS|GameMon|GameMon64|GameGuard|BlackCipher|BlackCipher64|BlackXchg|BlackXchg64|NGClient|NGClient64)(\.(des|aes|xem))?$/i;
+// 맨 앞 창 감시로 본 프로그램 이름: 윈도우 셸(점검 프로그램이 알림 창으로 보지 않는 것)은 쉬운 이름을, 안티치트는 표시를 붙임(점검 프로그램 요약과 같게)
+var FG_SHELL = { explorer: '바탕 화면·작업 표시줄', startmenuexperiencehost: '시작 메뉴', searchhost: '윈도우 검색', searchapp: '윈도우 검색', searchui: '윈도우 검색', shellexperiencehost: '윈도우 알림 센터', textinputhost: '입력기·터치 키보드', lockapp: '잠금 화면' };
+function fgName(n) { n = String(n == null ? '' : n); var k = n.toLowerCase(); return ownKey(FG_SHELL, k) ? n + '(' + FG_SHELL[k] + ')' : GT_AC_RX.test(n) ? n + '(안티치트)' : n; }
 // 멈춤 기록(게임 화면이 0.2초 넘게 멈춘 때)의 짐작되는 원인 — 점검 프로그램이 같은 때(앞뒤 몇 초) 본 것
 var FRZ_WHY = { away: '게임 창이 뒤에 있었음(Alt+Tab)', drv: '그래픽 드라이버 오류', iscsi: '노하드 연결 오류', disk: '저장 장치 느림·오류', whea: '하드웨어 오류', app: '프로그램 응답 없음', mem: '메모리 부족', cpu: 'CPU 꽉 참', vram: 'VRAM 가득', net: '게이트웨이 핑 손실' };
 // 측정 중 윈도우 이벤트 종류(점검 프로그램이 시스템·응용 프로그램 로그에서 게임 멈춤·끊김과 관련된 경고·오류만 골라 옴)
@@ -1965,10 +1968,17 @@ function sanitizeGame(o) {
   return {
     kind: 'game', seat: o.seat == null ? '' : String(o.seat).slice(0, 20), computer: str(o.computer).slice(0, 40), time: str(o.time).slice(0, 20), durationS: num(o.durationS),
     // until: 멈출 때까지 측정, trimS: 끝내려고 게임에서 나온 마지막 몇 초를 계산에서 뺀 것, tlStep: 시간별 그래프 한 칸이 몇 초인지(긴 측정은 묶어서 보냄)
-    until: o.until === true, trimS: num(o.trimS), tlStep: Math.max(1, Math.min(3600, Math.round(num(o.tlStep) || 1))),
+    // mErr: 측정 중 오류로 일찍 끝남(그때까지 잰 것으로 낸 결과)
+    until: o.until === true, mErr: o.mErr === true, trimS: num(o.trimS), tlStep: Math.max(1, Math.min(3600, Math.round(num(o.tlStep) || 1))),
     app: str(o.app), admin: o.admin === true, pmUsed: o.pmUsed === true, pmNote: str(o.pmNote), awayS: num(o.awayS), usageExS: num(o.usageExS),
+    // awayPopS: 게임 창이 맨 앞에 없던 1초 기록(awayS) 중 다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창) 때 찍힌 것 - '측정 중 다른 창'은 이것을 빼고 봄
+    awayPopS: num(o.awayPopS),
     // usageExK: 게임 창이 맨 앞이던 때만으로 다시 낸 것(gu 그래픽 사용률, tmp·pw 그래픽 온도·전력 평균, gclk·cclk 그래픽·CPU 클럭 처음·끝, rsn 클럭 제한 시간)
     usageExK: (Array.isArray(o.usageExK) ? o.usageExK.slice(0, 12) : []).filter(function (x, i, a) { return ['gu', 'tmp', 'pw', 'gclk', 'cclk', 'rsn'].indexOf(x) >= 0 && a.indexOf(x) === i; }),
+    // 맨 앞 창 감시(0.05초마다): fgSw 게임 창이 아닌 때 횟수(감시를 못 했거나 예전 결과면 null), fgBrief 그중 다른 프로그램 창이 잠깐 먼저 앞에 온 것
+    //  (알림·팝업 창 - 1초마다 기록이 봤든 못 봤든), fgApps 게임 창 대신 맨 앞에 온 프로그램(n 이름, c 횟수, s 초, b 잠깐 먼저 앞에 온 횟수 - 8개까지, 초 긴 것부터)
+    fgSw: num(o.fgSw), fgBrief: num(o.fgBrief),
+    fgApps: (Array.isArray(o.fgApps) ? o.fgApps : o.fgApps && typeof o.fgApps === 'object' ? [o.fgApps] : []).filter(function (x) { return x && typeof x === 'object' && x.n; }).slice(0, 8).map(function (x) { var r = pick(x, ['c', 's', 'b']); r.n = String(x.n).slice(0, 40); if (x.pb === 1 || x.pb === true) r.pb = 1; return r; }),
     pmMode: o.pmMode === 'live' || o.pmMode === 'file' ? o.pmMode : null, pmCalc: o.pmCalc === 'cs' || o.pmCalc === 'ps' ? o.pmCalc : null,
     cpuName: str(o.cpuName), gpuName: str(o.gpuName), ramGB: num(o.ramGB), hz: num(o.hz), resW: num(o.resW), resH: num(o.resH),
     // hz·resW·resH: 측정 중 게임 화면 모드(전체 화면 게임이 바꾼 값), hzMax: 그 해상도에서 모니터 최고 주사율(못 찾으면 어느 해상도든 최고), hzMaxAny: 어느 해상도든 최고
@@ -1990,11 +2000,13 @@ function sanitizeGame(o) {
     disk: o.disk && typeof o.disk === 'object' ? pick(o.disk, ['latAvg', 'latMax']) : null,
     // 멈춤 기록: 게임 화면이 0.2초 넘게 멈춘 때(12개까지 - Alt+Tab 이 아닌 것부터 긴 순서로 고름, 시간순) — t 멈추기 시작한 때(측정 시작부터 초), ms 멈춘 시간,
     //  그때 상태(CPU·메모리 %, 저장 장치 응답 ms, 게이트웨이 핑 ms(-1 = 손실), 그래픽 °C), why 짐작되는 원인(FRZ_WHY). frzN: 0.2초 넘게 멈춘 횟수 전체,
-    //  frzAwN: 그중 게임 창을 내려서 멈춘 것. 예전 결과·FPS 를 못 잰 결과는 null
-    frz: o.frz == null ? null : (Array.isArray(o.frz) ? o.frz : [o.frz]).filter(function (z) { return z && typeof z === 'object'; }).slice(0, 12).map(function (z) { var r = pick(z, ['t', 'ms', 'cpu', 'mem', 'dlat', 'gw', 'temp']); r.why = (Array.isArray(z.why) ? z.why : z.why == null ? [] : [z.why]).filter(function (w) { return ownKey(FRZ_WHY, w); }).slice(0, 10); return r; }).filter(function (z) { return z.t != null && z.ms > 0; }),
+    //  frzAwN: 그중 게임 창을 내려서 멈춘 것. 예전 결과·FPS 를 못 잰 결과는 null. fg: 그때 맨 앞이던 프로그램(맨 앞 창 감시), pop: 다른 프로그램 창이
+    //  잠깐 앞에 온(알림·팝업 창) 때의 멈춤이면 먼저 앞에 온 프로그램
+    frz: o.frz == null ? null : (Array.isArray(o.frz) ? o.frz : [o.frz]).filter(function (z) { return z && typeof z === 'object'; }).slice(0, 12).map(function (z) { var r = pick(z, ['t', 'ms', 'cpu', 'mem', 'dlat', 'gw', 'temp']); r.why = (Array.isArray(z.why) ? z.why : z.why == null ? [] : [z.why]).filter(function (w) { return ownKey(FRZ_WHY, w); }).slice(0, 10); if (z.fg) r.fg = String(z.fg).slice(0, 40); if (z.pop) r.pop = String(z.pop).slice(0, 40); return r; }).filter(function (z) { return z.t != null && z.ms > 0; }),
     frzN: num(o.frzN), frzAwN: num(o.frzAwN),
-    // frz1N·frz1Ms: 1초 넘게 멈춘 때 중 게임 창을 내려 둔(Alt+Tab) 때가 아닌 것의 횟수·가장 긴 ms(fps.freezeN 은 Alt+Tab 때도 셈). 예전 결과는 null
-    frz1N: num(o.frz1N), frz1Ms: num(o.frz1Ms),
+    // frz1N·frz1Ms: 1초 넘게 멈춘 때 중 게임 창을 내려 둔(Alt+Tab) 때가 아닌 것의 횟수·가장 긴 ms(fps.freezeN 은 Alt+Tab 때도 셈). 예전 결과는 null.
+    //  frz1Pop: 1초 넘게 멈춘 때 중 다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창 - Alt+Tab 때에 들어감) 때의 횟수
+    frz1N: num(o.frz1N), frz1Ms: num(o.frz1Ms), frz1Pop: num(o.frz1Pop),
     // 측정 중 윈도우 이벤트(원본·번호별로 묶음: k 종류(EV_K), src 원본, id 번호, lv 1 위험·2 오류·3 경고, t 처음 시각(측정 시작부터 초), n 횟수, msg 첫 줄,
     //  exe 프로그램 응답 없음·오류 종료의 프로그램 이름 - 프로그램별로 따로 묶음). 못 읽었거나 예전 결과면 null
     ev: o.ev == null ? null : (Array.isArray(o.ev) ? o.ev : [o.ev]).filter(function (x) { return x && typeof x === 'object' && ownKey(EV_K, x.k); }).slice(0, 12).map(function (x) { var r = pick(x, ['id', 'lv', 't', 'n']); r.k = x.k; r.src = str(x.src).slice(0, 60); r.msg = str(x.msg); var ex = str(x.exe).trim(); if (x.k === 'app' && EXE_RX.test(ex)) r.exe = ex; return r; }),
@@ -2002,7 +2014,7 @@ function sanitizeGame(o) {
     evN: o.evN && typeof o.evN === 'object' && !Array.isArray(o.evN) ? (function (x) { var r = {}, any = false; Object.keys(EV_K).forEach(function (k) { var n = ownKey(x, k) ? num(x[k]) : null; if (n > 0) { r[k] = Math.round(n); any = true; } }); return any ? r : null; })(o.evN) : null,
     evErr: o.evErr === true,
     tl: { vram: arrN(t.vram), power: arrN(t.power), clk: arrN(t.clk), fps: arrN(t.fps), ftMax: arrN(t.ftMax), cpu: arrN(t.cpu), core: arrN(t.core), gpu: arrN(t.gpu), temp: arrN(t.temp), mem: arrN(t.mem), gw: arrN(t.gw), ext: arrN(t.ext), disk: arrN(t.disk) },
-    verdicts: (Array.isArray(o.verdicts) ? o.verdicts : o.verdicts == null ? [] : [o.verdicts]).slice(0, 24).map(function (v) { return String(v).slice(0, 200); })
+    verdicts: (Array.isArray(o.verdicts) ? o.verdicts : o.verdicts == null ? [] : [o.verdicts]).slice(0, 24).map(function (v) { return String(v).slice(0, 300); })
   };
 }
 function gtId(g) { return [g.computer, g.time, g.app].join('|'); }
@@ -2092,7 +2104,8 @@ function gtProblems(g) {
   if (g.latency && g.latency.med >= 50) out.push({ id: 'gt-lat', lv: 'warn', t: '입력 지연(마우스·키보드→화면) 중간 ' + fmt(g.latency.med) + 'ms', short: '입력 지연 큼', fix: '게임 옵션의 저지연 모드(엔비디아 리플렉스·AMD 안티랙), 전체 화면, 수직 동기화 끄기를 확인하세요. FPS가 낮아도 지연이 커져요.' });
   if (g.fps && g.fps.stutterTimePct >= 2 && !(g.fps.stutterPerMin >= 6)) out.push({ id: 'gt-stuttime', lv: 'warn', t: '끊긴 프레임이 전체 시간의 ' + fmt(g.fps.stutterTimePct, 1) + '%', short: '큰 멈춤', fix: '횟수는 적어도 한 번에 오래 멈췄어요. 저장 장치(노하드면 서버 디스크·네트워크), 백그라운드 프로그램, 게임 첫 실행 시 셰이더 컴파일 여부를 확인하세요.' });
   // 1초 넘게 멈춘 화면(5초 넘는 공백은 FPS 계산에서 빠짐): 게임을 내려 둔 시간이 아니면 저장 장치·램·드라이버 문제
-  var away = g.awayS >= 3;
+  //  (게임 창이 맨 앞에 없던 시간은 다른 프로그램 창이 잠깐 앞에 온 때 찍힌 초(awayPopS - 아래 알림 창 확인)를 빼고 3초 이상 - 점검 프로그램 판정과 같게)
+  var away = g.awayS - (g.awayPopS > 0 ? g.awayPopS : 0) >= 3;
   // 멈춤 기록(0.2초 넘게 멈춘 때 - 게이트웨이가 핑에 답하지 않은 측정은 '게이트웨이 핑 손실'을 뺀 것) 중 게임 창이 맨 앞이던 때.
   // 1초 넘게 멈춘 때가 모두 게임 창을 내려 둔 때였는지: 점검 프로그램이 센 Alt+Tab 이 아닌 횟수(frz1N - 기록이 12개로 잘려도 셈),
   // 없으면 기록에 있는 1초 넘는 멈춤으로, 그것도 없으면(예전 결과) 내려 둔 시간으로
@@ -2102,9 +2115,17 @@ function gtProblems(g) {
   var frzAllAway = g.frz1N != null ? g.frz1N === 0 : frzBig.length ? frzBig.every(function (z) { return z.why.indexOf('away') >= 0; }) : null;
   var frzAway = frzAllAway != null ? frzAllAway : away;
   // 제목의 횟수·가장 긴 시간은 Alt+Tab 때를 빼고(뺀 게 있으면 몇 번 뺐는지 - 점검 프로그램 판정과 같은 문구)
-  var fzN = g.fps ? g.fps.freezeN : null, fzMs = g.fps ? g.fps.freezeMaxMs : null, fzEx = '';
-  if (g.frz1N > 0 && fzN > g.frz1N) { fzEx = ', 게임 창을 내려 둔 때 ' + (fzN - g.frz1N) + '번은 뺌'; fzN = g.frz1N; if (g.frz1Ms > 0) fzMs = g.frz1Ms; }
-  if (g.fps && g.fps.freezeN >= 1) out.push({ id: 'gt-freeze', lv: frzAway ? 'warn' : 'bad', t: '게임 화면이 1초 넘게 멈춤 ' + fzN + '번 (가장 길게 ' + fmt(fzMs / 1000, 1) + '초' + fzEx + ')', short: '화면 멈춤', fix: frzAllAway ? '1초 넘게 멈춘 때는 모두 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요. 게임만 하면서 다시 재면 확실해요.' : frzAway ? '측정 중 게임 창을 내려 둔(Alt+Tab) 시간이 있어요. 그때 멈춘 거라면 문제 아니에요. 게임만 하면서 다시 재 보세요.' : '저장 장치(노하드면 서버 디스크·네트워크), 램 부족, 그래픽 드라이버 오류를 확인하세요. 이벤트 뷰어(Windows 로그 → 시스템)에 \'디스플레이 드라이버 응답 중지\'(nvlddmkm·amdkmdag) 기록이 있으면 드라이버를 다시 설치하세요.' });
+  //  다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창) 때의 멈춤(frz1Pop)이 있으면 '게임 창이 뒤에 있던 때'로 묶고 '문제 아니에요' 대신 그 프로그램을 보라고 함
+  var fzN = g.fps ? g.fps.freezeN : null, fzMs = g.fps ? g.fps.freezeMaxMs : null, fzEx = '', pop1 = g.frz1Pop > 0 ? g.frz1Pop : 0;
+  if (g.frz1N > 0 && fzN > g.frz1N) { fzEx = ', ' + (pop1 ? '게임 창이 뒤에 있던' : '게임 창을 내려 둔') + ' 때 ' + (fzN - g.frz1N) + '번은 뺌'; fzN = g.frz1N; if (g.frz1Ms > 0) fzMs = g.frz1Ms; }
+  if (g.fps && g.fps.freezeN >= 1) out.push({ id: 'gt-freeze', lv: frzAway ? 'warn' : 'bad', t: '게임 화면이 1초 넘게 멈춤 ' + fzN + '번 (가장 길게 ' + fmt(fzMs / 1000, 1) + '초' + fzEx + ')', short: '화면 멈춤', fix: frzAllAway ? (pop1 ? (pop1 >= g.fps.freezeN ? '1초 넘게 멈춘 때는 다른 프로그램 창이 잠깐 게임 창 앞에 온 때예요. 직접 바꾼 게 아니면 아래 확인에 나온 프로그램의 알림을 끄거나 시작 프로그램에서 빼세요(안티치트·PC방 관리 프로그램은 알림 설정만).' : '1초 넘게 멈춘 때는 모두 게임 창이 뒤에 있던 때예요. 그중 ' + pop1 + '번은 다른 프로그램 창이 잠깐 게임 창 앞에 온 때라, 직접 바꾼 게 아니면 아래 확인에 나온 프로그램의 알림을 끄거나 시작 프로그램에서 빼세요(안티치트·PC방 관리 프로그램은 알림 설정만). 나머지는 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요.') : '1초 넘게 멈춘 때는 모두 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요. 게임만 하면서 다시 재면 확실해요.') : frzAway ? '측정 중 게임 창을 내려 둔(Alt+Tab) 시간이 있어요. 그때 멈춘 거라면 문제 아니에요. 게임만 하면서 다시 재 보세요.' : '저장 장치(노하드면 서버 디스크·네트워크), 램 부족, 그래픽 드라이버 오류를 확인하세요. 이벤트 뷰어(Windows 로그 → 시스템)에 \'디스플레이 드라이버 응답 중지\'(nvlddmkm·amdkmdag) 기록이 있으면 드라이버를 다시 설치하세요.' });
+  // 다른 프로그램 창이 잠깐 게임 창 앞에 온 때(알림·팝업 창이 포커스를 뺏은 때 - 1초마다 기록이 봤든 못 봤든): 1초 넘는 멈춤을 낸 프로그램(멈춤 기록의 pop)
+  //  먼저, 그다음 먼저 앞에 온 횟수가 많은 것부터(같으면 오래 앞이던 것·이름 순 - 점검 프로그램 판정과 같은 차례). 이 점검 프로그램 창은 빼고.
+  //  안티치트는 이름에 표시하고, 안티치트·PC방 관리 프로그램은 빼지 말고 알림 설정만 보라고(함께 돈 프로그램 확인과 같게)
+  //  점검 프로그램이 모든 멈춤으로 표시한 pb 를 먼저 씀(멈춤 기록은 12개까지만 와서 다시 세면 다를 수 있음 - pb 가 없던 예전 결과만 멈춤 기록으로)
+  var popBig = Object.create(null); (g.fgApps || []).forEach(function (x) { if (x.pb) popBig[x.n] = 1; }); (g.frz || []).forEach(function (z) { if (z.pop && z.ms >= 1000) popBig[z.pop] = 1; });
+  var fgB = (g.fgApps || []).filter(function (x) { return x.b > 0 && x.n !== '점검 프로그램 창'; }).sort(function (x, y) { return ((popBig[y.n] ? 1 : 0) - (popBig[x.n] ? 1 : 0)) || (y.b - x.b) || ((y.s || 0) - (x.s || 0)) || String(x.n).toLowerCase().localeCompare(String(y.n).toLowerCase()); });
+  if (g.fgBrief > 0 && fgB.length) out.push({ id: 'gt-fgsteal', lv: 'warn', t: '측정 중 다른 프로그램 창이 잠깐 게임 창 앞에 옴 (' + fgB.slice(0, 3).map(function (x) { return fgName(x.n) + ' ' + fmt(x.b) + '번'; }).join(', ') + ')', short: '다른 창이 잠깐 앞에', fix: '메신저·업데이트·광고 같은 프로그램의 알림·팝업 창이 게임 창 앞에 뜨면 끊기거나 전체 화면이 풀려요. 직접 바꾼 게 아니면 그 프로그램의 알림을 끄거나 시작 프로그램에서 빼세요. 안티치트·PC방 관리 프로그램은 빼지 말고 그 프로그램의 알림 설정만 확인하세요.' + (g.fps && g.fps.exS != null ? ' 그 때는 FPS·1% 최저·끊김 계산에서 뺐어요.' : '') });
   if (away) out.push({ id: 'gt-away', lv: 'warn', t: '측정 중 ' + g.awayS + '초 동안 게임 창이 맨 앞에 없었음', short: '측정 중 다른 창', fix: (g.fps && g.fps.exS != null && g.usageExS != null ? 'Alt+Tab 등으로 다른 창을 본 동안은 FPS·1% 최저·끊김·' + (ukHas(g, 'pw') ? '사용률·전력' : '사용률') + ' 계산에서 뺐어요(그래프에는 그대로 나와요).' : g.fps && g.fps.exS != null ? 'Alt+Tab 등으로 다른 창을 본 동안의 프레임은 FPS·1% 최저·끊김 계산에서 뺐지만 사용률·온도에는 섞였을 수 있어요.' : g.usageExS != null ? 'Alt+Tab 등으로 다른 창을 본 동안은 ' + (ukHas(g, 'pw') ? '사용률·전력' : '사용률') + ' 계산에서 뺐어요' + (g.fps ? '(FPS는 그동안 낮게 기록됐을 수 있어요).' : '.') : 'Alt+Tab 등으로 다른 창을 보면 그동안 FPS·사용률이 낮게 기록돼요.') + ' 측정 중에는 게임만 하고 다시 재세요.' + (fpsAway(g) ? ' 이 기록은 실측 FPS 데이터에 넣지 않았어요.' : '') });
   if (g.fps && g.fps.roughPct >= 10) out.push({ id: 'gt-rough', lv: 'warn', t: '프레임 시간이 고르지 않음 (8ms 넘게 튄 프레임 ' + fmt(g.fps.roughPct, 1) + '%)', short: '프레임 불균일', fix: '평균 FPS가 높아도 화면이 덜컥거려 보여요. 게임 FPS 제한을 모니터 주사율 근처로 걸거나, 백그라운드 프로그램·전원 옵션(고성능)을 확인하세요.' });
   // 1% 최저가 평균의 절반 미만: 평균은 높아도 순간 급락(점검 프로그램 판정과 같은 기준)
@@ -2210,9 +2231,9 @@ function renderGameDetail() {
   var e = gtExpect(g), name = e ? e.game.name : (g.app || '게임');
   var stat = function (v, l) { return '<div class="stat"><b>' + v + '</b><span>' + l + '</span></div>'; };
   var pr = gtProblems(g);
-  var h = '<div class="card stack"><div class="row between"><div class="h2">' + esc(name) + ' <span class="small muted">' + esc(g.app) + '</span></div><span class="small muted">' + esc(g.time) + ' · ' + durTxt(g.durationS) + (g.until ? ' (멈출 때까지)' : '') + ' · ' + esc(g.seat ? g.seat + '번 좌석' : g.computer) + '</span></div>';
+  var h = '<div class="card stack"><div class="row between"><div class="h2">' + esc(name) + ' <span class="small muted">' + esc(g.app) + '</span></div><span class="small muted">' + esc(g.time) + ' · ' + durTxt(g.durationS) + (g.until ? ' (멈출 때까지)' : '') + (g.mErr ? ' (측정 중 오류로 일찍 끝남)' : '') + ' · ' + esc(g.seat ? g.seat + '번 좌석' : g.computer) + '</span></div>';
   if (g.trimS > 0) h += '<div class="xs muted">측정을 끝내려고 게임에서 나온 마지막 ' + fmt(g.trimS) + '초는 빼고 계산했어요.</div>';
-  if (g.fps && g.fps.exS > 0) h += '<div class="xs muted">게임 창을 내려 둔(Alt+Tab) 때를 앞뒤로 넉넉히 잡아 ' + fmt(g.fps.exS, 1) + '초는 FPS·1% 최저·끊김 계산에서 뺐어요(멈춘 횟수·그래프는 그대로).</div>';
+  if (g.fps && g.fps.exS > 0) h += '<div class="xs muted">' + (g.fgBrief > 0 ? '게임 창이 뒤에 있던(Alt+Tab·다른 프로그램 창)' : '게임 창을 내려 둔(Alt+Tab)') + ' 때를 앞뒤로 넉넉히 잡아 ' + fmt(g.fps.exS, 1) + '초는 FPS·1% 최저·끊김 계산에서 뺐어요(멈춘 횟수·그래프는 그대로).</div>';
   if (g.usageExS > 0) {
     // 실제로 다시 낸 것만(NVIDIA 가 아니면 온도·전력·클럭 제한이 없고, 남는 기록이 모자라면 클럭 처음·끝은 안 냄). 모두 받침으로 끝나 '은'
     var uU = ukHas(g, 'gu') ? 'CPU·그래픽' : 'CPU', uC = ukHas(g, 'cclk') && ukHas(g, 'gclk') ? 'CPU·그래픽' : ukHas(g, 'cclk') ? 'CPU' : ukHas(g, 'gclk') ? '그래픽' : '';
@@ -2255,8 +2276,12 @@ function renderGameDetail() {
   if (g.fps && g.fps.smoothPct != null) fq.push(stat(fmt(g.fps.smoothPct) + '%', '부드러운 프레임 (앞 프레임과 2ms 미만 차이)') + stat(fmt(g.fps.roughPct, 1) + '%', '덜컥거린 프레임 (8ms 이상 차이)'));
   if (g.fps && g.fps.stutterTimePct != null) fq.push(stat(fmt(g.fps.stutterTimePct, 1) + '%', '끊긴 시간') + stat(fmt(g.fps.below60Pct, 1) + '%', '60fps 아래 시간'));
   if (g.fps && g.fps.freezeN) fq.push(stat(fmt(g.fps.freezeN) + '번', '화면 멈춤 1초 이상 (가장 길게 ' + fmt(g.fps.freezeMaxMs / 1000, 1) + '초' + (g.fps.pauseS ? ', 5초 넘는 ' + fmt(g.fps.pauseS, 1) + '초는 FPS 계산에서 뺌' : '') + ')'));
-  if (g.fps && g.frzN != null) fq.push(stat(fmt(g.frzN) + '번', '0.2초 넘게 멈춘 때' + (g.frzAwN > 0 ? ' (게임 창을 내려 둔 때 ' + fmt(g.frzAwN) + '번 포함)' : '') + ' (아래 멈춤 기록)'));
+  if (g.fps && g.frzN != null) fq.push(stat(fmt(g.frzN) + '번', '0.2초 넘게 멈춘 때' + (g.frzAwN > 0 ? ' (' + (g.fgBrief > 0 ? '게임 창이 뒤에 있던' : '게임 창을 내려 둔') + ' 때 ' + fmt(g.frzAwN) + '번 포함)' : '') + ' (아래 멈춤 기록)'));
   if (g.awayS) fq.push(stat(fmt(g.awayS) + '초', '게임 창이 맨 앞에 없던 시간'));
+  // 예전 판으로 저장한 결과(저장할 때 정리해서 fgApps 가 없음)도 열리게
+  var fgAp = g.fgApps || [];
+  //  (모두 몇 번은 게임 창이 뒤로 간 횟수 - 한 번에 여러 프로그램이 차례로 앞에 올 수 있어 프로그램별 횟수의 합과 다름)
+  if (fgAp.length) fq.push(stat(esc(fgAp.slice(0, 3).map(function (x) { return fgName(x.n) + ' ' + fmt(x.c) + '번' + (x.s != null ? ' ' + fmt(x.s, 1) + '초' : ''); }).join(', ')), '게임 창 대신 맨 앞에 온 프로그램 (0.05초마다 확인' + (g.fgSw != null ? ' · 게임 창이 아닌 때 모두 ' + fmt(g.fgSw) + '번' : '') + ')'));
   if (g.present && g.present.mode) fq.push(stat(esc(presentModeKo(g.present.mode)), '표시 방식'));
   if (g.present && g.present.vsync != null) fq.push(stat(g.present.vsync ? '켜짐' : '꺼짐', '수직 동기화'));
   if (g.present && g.present.droppedPct != null) {
@@ -2277,12 +2302,13 @@ function renderGameDetail() {
   if (g.bg && g.bg.length) h += '<div class="h3">측정 중 함께 돈 프로그램</div><div class="tblwrap"><table class="bgtbl"><thead><tr><th>프로그램</th><th>CPU</th><th>인코더</th><th>화면</th></tr></thead><tbody>' + g.bg.map(function (b) { return '<tr><td>' + esc(b.name) + (b.label || b.ac ? '<div class="xs muted">' + esc(b.label || '') + (b.ac && !/안티치트/.test(b.label || '') ? ' 안티치트' : '') + '</div>' : '') + '</td><td class="num">' + (b.cpu != null ? fmt(b.cpu, 1) + '%' : '-') + '</td><td class="num">' + (b.enc != null ? fmt(b.enc, 1) + '%' : '-') + '</td><td class="num">' + (b.fps != null ? Math.round(b.fps) + 'fps' : '-') + '</td></tr>'; }).join('') + '</tbody></table><div class="xs muted">CPU는 전체 CPU 대비(작업 관리자와 같은 기준), 인코더는 그래픽카드 영상 인코더(녹화·방송) 사용률, 화면은 게임 말고 그 프로그램이 화면을 그린 횟수(초당)예요. CPU 2% 미만이면서 인코더·화면도 안 쓴 프로그램과 윈도우 기본 프로그램은 뺐어요.</div>' + bgNote + '</div>';
   else if (bgNote) h += '<div class="h3">측정 중 함께 돈 프로그램</div>' + bgNote;
   h += pr.length ? '<ol class="fixlist">' + pr.map(function (p) { return '<li><span class="pill ' + p.lv + '">' + (p.lv === 'bad' ? '고칠 것' : '확인') + '</span> <b>' + esc(p.t) + '</b><div class="small muted">' + esc(p.fix) + '</div></li>'; }).join('') + '</ol>' : (gtNoData(g) ? '<div class="warnbox">측정값이 거의 없어 판단할 수 없어요. game-test.bat을 관리자 권한으로 다시 실행하세요.</div>' : '<div class="okbox">게임 중 문제가 없었어요.</div>');
-  // 멈춤 기록: 게임 화면이 0.2초 넘게 멈춘 때마다 시각·길이·짐작되는 원인·그때 상태(게임 창을 내려 둔 때는 흐리게)
+  // 멈춤 기록: 게임 화면이 0.2초 넘게 멈춘 때마다 시각·길이·짐작되는 원인·그때 상태(게임 창을 내려 둔 때는 흐리게 - 다른 프로그램 창이 잠깐 앞에 온
+  //  알림·팝업 창 때는 알릴 것이라 흐리게 하지 않음)
   if (g.frz) {
     var stTxt = function (z) { var a = []; if (z.cpu != null) a.push('CPU ' + fmt(z.cpu) + '%'); if (z.mem != null) a.push('메모리 ' + fmt(z.mem) + '%'); if (z.dlat != null) a.push('저장 장치 ' + ms1(z.dlat) + 'ms'); if (z.gw === -1) a.push('게이트웨이 핑 손실'); if (z.temp != null) a.push('그래픽 ' + fmt(z.temp) + '°C'); return a.join(' · ') || '-'; };
     var fzT = frzOf(g), fzN = g.frzN != null ? g.frzN : fzT.length;
-    h += '<div class="h3">멈춤 기록 — 게임 화면이 0.2초 넘게 멈춘 때 ' + fmt(fzN) + '번' + (g.frzAwN > 0 ? ' (게임 창을 내려 둔 때 ' + fmt(g.frzAwN) + '번 포함)' : '') + (fzN > fzT.length ? (g.frzAwN > 0 ? ' — Alt+Tab 이 아닌 것부터 긴 것 ' : ' — 긴 것 ') + fzT.length + '개' : '') + '</div>';
-    h += fzT.length ? '<div class="tblwrap"><table class="frztbl"><thead><tr><th>시각</th><th>멈춘 시간</th><th>짐작되는 원인</th><th>그때 상태</th></tr></thead><tbody>' + fzT.map(function (z) { return '<tr' + (z.why.indexOf('away') >= 0 ? ' class="muted"' : '') + '><td class="num">' + mmss(z.t) + '</td><td class="num"><b>' + frzLen(z.ms) + '</b></td><td>' + (z.why.length ? esc(z.why.map(function (w) { return FRZ_WHY[w]; }).join(', ')) : '<span class="muted">겹친 원인 못 찾음</span>') + '</td><td class="small">' + esc(stTxt(z)) + '</td></tr>'; }).join('') + '</tbody></table><div class="xs muted">시각은 멈추기 시작한 때(측정 시작부터)예요. 원인은 같은 때(앞뒤 몇 초) 점검 프로그램이 본 것으로 짐작한 거예요. \'게임 창이 뒤에 있었음\'은 멈추기 직전이나 멈추고 처음 잰 때 다른 창이 앞에 있던 때예요(게임 창이 앞에 있는 채로 멈췄다가 다른 창으로 간 것은 빼요). ' + (gwDeadOf(g) ? '게이트웨이가 핑에 답하지 않아(공유기·스위치의 핑 차단) 게이트웨이 핑 손실은 원인으로 보지 않았어요. ' : '') + (g.evErr ? '<b>윈도우 이벤트 기록을 ' + (g.ev ? '일부만' : '못') + ' 읽어서</b> 드라이버·노하드·저장 장치 이벤트로는 원인을 못 찾았을 수 있어요. ' : '겹친 원인이 없으면 게임 자체(맵 로딩·셰이더 컴파일)나 게임 서버 문제일 수 있어요. ') + '1초마다의 자세한 값은 그 PC의 <span class="mono">%TEMP%\\pcbang-game-test-log.txt</span>(진단 기록 - 공유 폴더를 정했으면 거기에도 game-…-log.txt)에 있어요.</div></div>' : '<div class="small muted">측정하는 동안 게임 화면이 0.2초 넘게 멈춘 적이 없어요.</div>';
+    h += '<div class="h3">멈춤 기록 — 게임 화면이 0.2초 넘게 멈춘 때 ' + fmt(fzN) + '번' + (g.frzAwN > 0 ? ' (' + (g.fgBrief > 0 ? '게임 창이 뒤에 있던' : '게임 창을 내려 둔') + ' 때 ' + fmt(g.frzAwN) + '번 포함)' : '') + (fzN > fzT.length ? (g.frzAwN > 0 ? ' — Alt+Tab 이 아닌 것부터 긴 것 ' : ' — 긴 것 ') + fzT.length + '개' : '') + '</div>';
+    h += fzT.length ? '<div class="tblwrap"><table class="frztbl"><thead><tr><th>시각</th><th>멈춘 시간</th><th>짐작되는 원인</th><th>그때 상태</th></tr></thead><tbody>' + fzT.map(function (z) { return '<tr' + (z.why.indexOf('away') >= 0 && !z.pop ? ' class="muted"' : '') + '><td class="num">' + mmss(z.t) + '</td><td class="num"><b>' + frzLen(z.ms) + '</b></td><td>' + (z.why.length ? esc(z.why.map(function (w) { return w === 'away' && z.pop ? '다른 프로그램 창이 잠깐 앞에 옴(맨 앞: ' + (z.fg || z.pop) + ')' : w === 'away' && z.fg ? '게임 창이 뒤에 있었음(맨 앞: ' + z.fg + ')' : FRZ_WHY[w]; }).join(', ')) : '<span class="muted">겹친 원인 못 찾음</span>') + '</td><td class="small">' + esc(stTxt(z)) + '</td></tr>'; }).join('') + '</tbody></table><div class="xs muted">시각은 멈추기 시작한 때(측정 시작부터)예요. 원인은 같은 때(앞뒤 몇 초) 점검 프로그램이 본 것으로 짐작한 거예요. \'게임 창이 뒤에 있었음\'은 멈추기 직전이나 멈추고 처음 잰 때 다른 창이 앞에 있던 때예요(게임 창이 앞에 있는 채로 멈췄다가 다른 창으로 간 것은 빼요). ' + (g.fgSw != null ? '맨 앞 창은 0.05초마다 봐서 알림 창처럼 잠깐 앞에 온 것도 잡아요' + (fzT.some(function (z) { return z.pop; }) ? '(\'다른 프로그램 창이 잠깐 앞에 옴\'은 Alt+Tab 과 달리 알릴 것이라 흐리게 하지 않아요)' : '') + '. ' : '') + (gwDeadOf(g) ? '게이트웨이가 핑에 답하지 않아(공유기·스위치의 핑 차단) 게이트웨이 핑 손실은 원인으로 보지 않았어요. ' : '') + (g.evErr ? '<b>윈도우 이벤트 기록을 ' + (g.ev ? '일부만' : '못') + ' 읽어서</b> 드라이버·노하드·저장 장치 이벤트로는 원인을 못 찾았을 수 있어요. ' : '겹친 원인이 없으면 게임 자체(맵 로딩·셰이더 컴파일)나 게임 서버 문제일 수 있어요. ') + '1초마다의 자세한 값은 그 PC의 <span class="mono">%TEMP%\\pcbang-game-test-log.txt</span>(진단 기록 - 공유 폴더를 정했으면 거기에도 game-…-log.txt)에 있어요.</div></div>' : '<div class="small muted">측정하는 동안 게임 화면이 0.2초 넘게 멈춘 적이 없어요.</div>';
   }
   // 측정 중 윈도우 이벤트(게임 멈춤·끊김과 관련된 것만, 원본·번호별로 묶음)
   if (g.ev || g.evErr) {

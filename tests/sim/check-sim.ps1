@@ -8,7 +8,7 @@ if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) { 'skip 모의 실
 # -ps: 같은 시나리오를 PowerShell 계산 방식으로(C# 이 안 되는 PC 의 경로. 두 계산이 똑같은지는 check-pmcalc.ps1 이 같은 CSV 로 봄 -
 #  away·awaybg 는 게임 창을 내려 둔 때 빼기를 PowerShell 계산으로 부르는 곳까지 끝까지 돌려 봄)
 # pmcalc: C#·PowerShell 계산 비교(check-pmcalc.ps1)
-$all = @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'awaybg', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'nogame', 'untilstop', 'untilquick', 'gameexit', 'freezelog', 'frzmany', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'dup', 'basic-ps', 'pause-ps', 'longfreeze-ps', 'away-ps', 'awaybg-ps', 'pmcalc', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd', 'pc-laptop')
+$all = @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'awaybg', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'nogame', 'untilstop', 'untilquick', 'gameexit', 'untilerr', 'errshort', 'freezelog', 'frzmany', 'focus', 'noadmin', 'nopm', 'pmfail', 'pmexit', 'nonv', 'dup', 'basic-ps', 'pause-ps', 'longfreeze-ps', 'away-ps', 'awaybg-ps', 'pmcalc', 'pc-basic', 'pc-good', 'pc-diskless', 'pc-amd', 'pc-laptop')
 # -File 로 부르면 'basic,pause' 가 한 문자열로 와서 쉼표로 나눔. 모르는 이름은 알려 줌(조용히 건너뛰지 않게)
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $bad = @($Only | Where-Object { $all -notcontains $_ }); if ($bad.Count) { Write-Output ('  FAIL 모르는 시나리오: ' + ($bad -join ', ') + ' (가능: ' + ($all -join ', ') + ')'); exit 1 }
@@ -45,7 +45,7 @@ function WaitRuns($rs) {
 # 판정이 1초마다의 기록 시각에 달린 시나리오(멈춤 기록의 Alt+Tab·그때 상태, hitch 의 멈춘 칸, away 의 돌아온 뒤 첫 프레임 전 기록·awaybg 의 다른 창 구간,
 # untilstop·untilquick·gameexit 의 끝에 뺀 시간·끝 구간·묶은 칸 평균, legacy 의 PresentMon 을 켠 순간부터 측정 시작까지)는 먼저 따로 돌림: 모두 한꺼번에 돌리면
 # (4코어에 30개 넘게) 측정 1초 기록이 1.5초 넘게 밀려 빈 칸이 생기고, 그 칸이 멈춘 때와 겹치면 판정 근거가 없어짐
-$first = @('freezelog', 'frzmany', 'hitch', 'away', 'awaybg', 'away-ps', 'awaybg-ps', 'untilstop', 'untilquick', 'gameexit', 'legacy')
+$first = @('freezelog', 'frzmany', 'focus', 'hitch', 'away', 'awaybg', 'away-ps', 'awaybg-ps', 'untilstop', 'untilquick', 'gameexit', 'legacy')
 $runs1 = @(foreach ($s in @($scen | Where-Object { $first -contains $_ })) { StartRun $s }); WaitRuns $runs1
 $runs2 = @(foreach ($s in @($scen | Where-Object { $first -notcontains $_ })) { StartRun $s }); WaitRuns $runs2
 # 결과는 시나리오 목록 순서로
@@ -73,6 +73,11 @@ function ExpExS($x, [int]$sec) {
     $c1 = [int][math]::Min($sec * 10, [math]::Floor($hi * 10))
     for ($c = [int][math]::Max(0, [math]::Floor($lo * 10)); $c -le $c1; $c++) { $cut[$c] = $true }
     $i = $k
+  }
+  # 맨 앞 창 감시로만 찾은 짧은 다른 창의 뺄 구간(진단 기록 줄)도 프로그램(StatsEx·PmStatsPs)과 같은 0.1초 칸 규칙(시작 칸 ~ 끝 칸, 끝 칸 포함)
+  foreach ($m in [regex]::Matches($lg, '맨 앞 창 감시로만 찾은 다른 창 [\d.]+~[\d.]+초 [^\r\n]* → 뺄 구간 ([\d.]+)~([\d.]+)초')) {
+    $c1 = [int][math]::Min($sec * 10, [math]::Floor([double]$m.Groups[2].Value * 10))
+    for ($c = [int][math]::Max(0, [math]::Floor([double]$m.Groups[1].Value * 10)); $c -le $c1; $c++) { $cut[$c] = $true }
   }
   $ex = 0.0; $n = 0
   for ($c = 0; $c -lt $sec * 10; $c++) {
@@ -135,6 +140,14 @@ foreach ($r in $runs) {
     Expect (-not $x.resultFile -and $x.console -match '이미 실행 중') '이미 실행 중이면 바로 끝남(측정·결과 파일 없음)'
     Expect ($x.log -eq $x.logMark -and $null -eq $x.prevLog) ('측정 중인 다른 실행의 진단 기록을 건드리지 않음(-prev 로도 안 밀어냄) (실제 {0}자, -prev {1})' -f ([string]$x.log).Length, ($null -ne $x.prevLog))
     Expect (-not @($x.calls).Count) ('측정 도구를 띄우지 않음 (실제 {0}개)' -f @($x.calls).Count)
+    continue
+  }
+  if ($r.s -eq 'errshort') {
+    # 측정 중 오류가 20초 전에 남(10번째 1초 기록): 결과 없이 알림만, 측정 도구·임시 파일 정리, 진단 기록에 오류와 끝난 까닭
+    Expect (-not $x.resultFile -and $null -eq $j -and $x.console -match '측정 중 오류가 나 9초에서 끝났어요\. 20초 이상 재야 결과가 나와요 - 다시 재 주세요\(오류 내용은 진단 기록에\)' -and $x.console -notmatch '평균 \d+fps') ('20초 전 오류: 결과 없이 알림 (결과 파일 {0}, 콘솔 끝: {1})' -f $x.resultFile, ([string]$x.console).Trim().Split("`n")[-1])
+    Expect ($x.log -match '측정 중 오류: sim: 측정 반복 안에서 예기치 않은 오류' -and $x.log -match '측정 중 오류 - 측정 시간이 짧아 결과 없음') '진단 기록: 오류 내용·결과 없이 끝난 까닭'
+    Expect (-not @($x.tmpLeft).Count -and -not @($x.procsLeft).Count) ('임시 파일·측정 도구 정리 (남은 것: {0} {1})' -f (@($x.tmpLeft) -join ', '), (@($x.procsLeft) -join ', '))
+    Expect (-not @($x.errors).Count) ('숨은 오류 없음' + $(if (@($x.errors).Count) { ': ' + ((@($x.errors) | ForEach-Object { '{0}줄 {1}' -f $_.line, $_.msg }) -join ' / ') } else { '' }))
     continue
   }
   if ($r.s -like 'pc-*') {
@@ -208,11 +221,12 @@ foreach ($r in $runs) {
   $base = $r.s -replace '-ps$', ''
   # 계산 방식(-ps 면 PowerShell): 진단 기록의 '뺀 FPS' 줄 끝에 남김
   $calcX = $(if ($base -eq $r.s) { 'cs' } else { 'ps' })
-  # 멈출 때까지(untilstop·untilquick·gameexit): 측정 시간은 끝낸 순간까지(끝내려고 게임에서 나온 마지막 몇 초는 뺌), untilstop 은 시간별 그래프를 10칸 이하로 묶음(tlStep 초씩)
+  # 멈출 때까지(untilstop·untilquick·gameexit): 측정 시간은 끝낸 순간까지(끝내려고 게임에서 나온 마지막 몇 초는 뺌), untilstop 은 시간별 그래프를 10칸 이하로 묶음(tlStep 초씩).
+  #  untilerr: 측정 중 오류가 난 때까지(22번째 조회에서 오류 → 21초. 부하로 1초 기록이 밀려 빈 칸을 채우면 22초)
   $secX = $(if ($base -eq 'frzmany') { 30 } else { $Seconds })
-  $durOk = $(if ($base -eq 'untilstop') { Between $j.durationS 21 26 } elseif ($base -eq 'untilquick') { Between $j.durationS 26 31 } elseif ($base -eq 'gameexit') { Between $j.durationS 20 22 } else { $j.durationS -eq $secX })
+  $durOk = $(if ($base -eq 'untilstop') { Between $j.durationS 21 26 } elseif ($base -eq 'untilquick') { Between $j.durationS 26 31 } elseif ($base -eq 'gameexit') { Between $j.durationS 20 22 } elseif ($base -eq 'untilerr') { Between $j.durationS 21 22 } else { $j.durationS -eq $secX })
   Expect ($j.kind -eq 'game' -and $j.seat -eq 7 -and $durOk) ('종류·좌석·측정 시간 (실제 {0}초)' -f $j.durationS)
-  $tlN = $(if ($base -in @('untilstop', 'untilquick', 'gameexit')) { if ($j.tlStep) { [int][math]::Ceiling($j.durationS / $j.tlStep) } else { [int]$j.durationS } } else { $secX })
+  $tlN = $(if ($base -in @('untilstop', 'untilquick', 'gameexit', 'untilerr')) { if ($j.tlStep) { [int][math]::Ceiling($j.durationS / $j.tlStep) } else { [int]$j.durationS } } else { $secX })
   Expect (@($j.tl.cpu).Count -eq $tlN) ('CPU 시간축 {0}칸 (실제 {1})' -f $tlN, @($j.tl.cpu).Count)
   Expect ($x.console -notmatch 'Exception|오류가 발생|is not recognized') '콘솔에 예외 없음'
   Expect (-not @($x.procsLeft).Count) ('끝난 뒤 측정 도구가 남지 않음' + $(if (@($x.procsLeft).Count) { ': ' + (@($x.procsLeft) -join ', ') } else { '' }))
@@ -226,7 +240,11 @@ foreach ($r in $runs) {
   $lgPath = Join-Path $x.work 'temp/pcbang-game-test-log.txt'
   Expect ($x.console -match ('1초마다의 기록\(진단 파일\): ' + [regex]::Escape($lgPath) + ' - Win\+R 에 붙여넣으면 열려요')) ('요약: 진단 기록 파일 위치(실제 경로 {0})' -f $lgPath)
   if ($base -ne 'basic') { Expect ($x.console -match '다시 켜면 이 기록이 지워져요 - 공유 폴더\(-Share\)를 정하면 거기에도 남아요') '요약: 공유 폴더가 없으면 사본 안내' }
-  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'awaybg', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'untilstop', 'untilquick', 'gameexit', 'freezelog', 'frzmany', 'nonv')
+  $hasFps = $base -in @('basic', 'copyvsync', 'pause', 'hitch', 'longfreeze', 'capped', 'away', 'awaybg', 'legacy', 'pm19', 'pm20', 'lowhz', 'hzaway', 'desk60', 'stretch', 'qhdlink', 'bgload', 'procfail', 'untilstop', 'untilquick', 'gameexit', 'untilerr', 'freezelog', 'frzmany', 'focus', 'nonv')
+  # 맨 앞 창 감시(가짜 - 모의 실행 일정표의 경계 시각·가짜 FgPid 가 답을 바꾼 때): 게임 창이 아닌 때 횟수, 다른 프로그램 창이 잠깐 앞에 온 것은 focus 에만
+  #  (untilstop 은 끝내려고 나간 때가 잘라 낸 뒤라 0, gameexit 은 1초 기록 사이에 먼저 앞에 온 런처의 끝 구간 1개 - 1초 기록이 밀려 그 순간이 측정 끝 뒤면 0)
+  $fgE = @{ basic = 0; away = 2; awaybg = 1; freezelog = 1; frzmany = 2; hzaway = 1; untilstop = 0; untilquick = 0; gameexit = 1; untilerr = 0; focus = 3 }
+  if ($fgE.ContainsKey($base)) { $fbE = $(if ($base -eq 'focus') { 3 } else { 0 }); Expect (($j.fgSw -eq $fgE[$base] -or ($base -eq 'gameexit' -and $j.fgSw -eq 0)) -and $j.fgBrief -eq $fbE) ('맨 앞 창 감시: 게임 창이 아닌 때 {0}번·그중 다른 프로그램 창이 잠깐 먼저 앞에 온 것 {1}번(이 점검 프로그램 창은 안 셈) (실제 {2}번·{3}번)' -f $fgE[$base], $fbE, $j.fgSw, $j.fgBrief) }
   # PresentMon 실행 방식: 새 버전은 표준 출력(측정 중에도 읽힘)+QPC 시각, 옛 버전(legacy)은 결과 파일. 둘 다 이 콘솔에서 창 없이(보안 경고 창 없음)
   $pmc = @($x.calls | Where-Object { $_.file -like 'PresentMon*' })
   if ($base -in @('noadmin', 'nopm', 'nogame')) { Expect (-not $pmc.Count) 'PresentMon 실행 안 함' }
@@ -497,6 +515,18 @@ foreach ($r in $runs) {
       $tailOk = $x.log -match ('끝내려고 게임에서 나온 때 뺀 FPS: 마지막 게임 창 기록 [\d.]+초 뒤 · 끝내려고 나간 때 멈춤 0개 · 뺀 프레임 \d+개\([\d.]+초\) → [^\r\n]* · 계산 {0}\r?\n' -f $calcX)
       Expect ($(if ($needTail) { $tailOk } else { $x.log -notmatch '끝내려고 게임에서 나온 때 뺀 FPS' }) -and $null -eq $j.fps.exS -and $x.console -notmatch '넉넉히') ('진단 기록: 끝 구간 뺀 FPS 줄{1}, 뺀 시간 없음 (실제 {0})' -f ([regex]::Match([string]$x.log, '끝내려고 게임에서 나온 때 뺀 FPS[^\r\n]*')).Value, $(if ($needTail) { '' } else { ' 없음(마지막 게임 창 기록이 측정 끝 뒤)' }))
       Expect ($x.console -match ('끝내려고 게임에서 나온 마지막 {0}초는 빼고 계산했어요' -f $j.trimS)) '요약: 뺀 시간 줄'
+      # 런처 창이 1초 기록 사이(마지막 게임 창 기록과 첫 런처 기록의 가운데)에 먼저 맨 앞에 옴 - 맨 앞 창 감시만 봄: 끝내려고 나간 끝 구간이라 알림 창이 아님
+      #  (fgBrief·fgApps.b 0, 알림 창 판정·감시로만 찾은 다른 창(FPS 에서 뺄 구간) 없음). 1초 기록이 밀려 그 순간이 측정 끝 뒤면 감시 구간도 없음
+      $la = @(@($j.fgApps) | Where-Object { $_ -and $_.n -eq 'Launcher' })
+      $laOk = $(if ($j.fgSw) { $j.fgSw -eq 1 -and @($j.fgApps).Count -eq 1 -and $la.Count -eq 1 -and $la[0].c -eq 1 -and $la[0].b -eq 0 -and $x.log -match '맨 앞 창 감시\(0\.05초마다\): 바뀐 순간 \d+번 · 게임 창이 아닌 때 1번' } else { $null -eq $j.fgApps })
+      Expect ($laOk -and $j.fgBrief -eq 0 -and -not (HasVerdict $j '잠깐 게임 창 앞에') -and $x.log -notmatch '맨 앞 창 감시로만 찾은 다른 창 [^\r\n]*Launcher' -and $x.log -notmatch '잠깐 앞에 온 다른 프로그램: Launcher') ('끝에 먼저 앞에 온 런처는 끝 구간(알림 창 아님) (실제 감시 {0}번, 잠깐 {1}번, {2})' -f $j.fgSw, $j.fgBrief, (@($j.fgApps | ForEach-Object { '{0} {1}번 {2}초 먼저 {3}' -f $_.n, $_.c, $_.s, $_.b }) -join ' / '))
+    }
+    'untilerr' {
+      # 멈출 때까지 측정 중 측정 반복 안에서 예기치 않은 오류(22번째 1초 기록 - 가짜 FgPid 가 throw): 그때까지 잰 21초로 결과(측정 시간을 최대 60분으로
+      #  두지 않음 - 그러면 결과의 측정 시간·맨 앞 창 감시 구간이 그때까지 늘어남), 오류는 진단 기록에, 콘솔에 알림
+      Expect ($j.until -eq $true -and (Between $j.durationS 21 22) -and @($j.tl.fps).Count -eq $j.durationS -and $null -eq $j.tlStep -and @($j.tl.fps).Count -eq 21 -and $null -eq $j.trimS) ('측정 시간은 오류가 난 때까지 잰 1초 기록 수(21초, 밀린 칸을 채우면 22초) (실제 {0}초, 묶은 칸 {1}, FPS 칸 {2}, 뺀 {3})' -f $j.durationS, $j.tlStep, @($j.tl.fps).Count, $j.trimS)
+      Expect ($x.log -match '측정 중 오류: sim: 측정 반복 안에서 예기치 않은 오류' -and $x.console -match '측정 중 오류가 나 2[12]초에서 끝났어요 - 그때까지 잰 것으로 결과를 내요\(오류 내용은 진단 기록에\)' -and $x.console -match ('측정 시간: {0}초 \(멈출 때까지, 측정 중 오류로 일찍 끝남 - 그때까지 잰 것으로 냈어요\)' -f [int]$j.durationS) -and $j.mErr -eq $true -and $x.console -notmatch '측정 시간: (60분|1시간)') '진단 기록에 오류·콘솔에 오류 알림·측정 시간 그때까지(60분 아님)'
+      Expect ((Between $j.fps.avg 130 150) -and $j.frzN -eq 0 -and $j.awayS -eq 0 -and $j.fgSw -eq 0 -and -not (HasVerdict $j '맨 앞에 없었어요|잠깐 게임 창 앞에')) ('그때까지의 FPS·멈춤 없음·다른 창 없음 (실제 평균 {0}, 멈춤 {1}번, awayS {2}, 감시 {3}번)' -f $j.fps.avg, $j.frzN, $j.awayS, $j.fgSw)
     }
     'freezelog' {
       # 멈춤 기록: 4초부터 1.5초(그래픽 드라이버 이벤트·저장 장치 응답 900ms), 11초부터 0.6초(노하드·디스크 이벤트), 17초부터 0.25초(게임 창을 내려 둔 때·CPU 97%·메모리 93%·프로그램 응답 없음)
@@ -535,14 +565,42 @@ foreach ($r in $runs) {
       Expect (HasVerdict $j '^게임 화면이 1초 넘게 멈춘 적 1번\(가장 길게 1\.5초\) - 저장 장치') '판정: 1초 넘는 멈춤(Alt+Tab 아님) - 확인할 것'
       # 저장 장치 응답: 디스크마다(가장 느린 것), 카운터가 32비트로 넘쳐도 맞게(평소 3ms, 3~5초 900ms)
       Expect ($j.disk.latMax -eq 900 -and (Between @($j.tl.disk | Where-Object { $_ -eq 900 }).Count 2 4) -and -not @($j.tl.disk | Where-Object { $null -ne $_ -and $_ -ne 3 -and $_ -ne 900 }).Count) ('저장 장치 응답 3ms·900ms (실제 {0})' -f (@($j.tl.disk) -join ','))
-      Expect ($x.console -match '멈춤 기록 - 0\.2초 넘게 멈춘 때 3번 \(게임 창을 내려 둔 때 1번 포함\):' -and $x.console -match '0:04 1\.5초 멈춤 - 그래픽 드라이버 오류, 저장 장치 느림·오류 \(CPU 45% · 메모리 56% · 저장 장치 900ms' -and $x.console -match '0:17 2\d\dms 멈춤 - 게임 창이 뒤에 있었음\(Alt\+Tab\), 프로그램 응답 없음') '요약: 멈춤 기록(시작 시각·길이·원인·그때 상태)'
+      Expect ($x.console -match '멈춤 기록 - 0\.2초 넘게 멈춘 때 3번 \(게임 창을 내려 둔 때 1번 포함\):' -and $x.console -match '0:04 1\.5초 멈춤 - 그래픽 드라이버 오류, 저장 장치 느림·오류 \(CPU 45% · 메모리 56% · 저장 장치 900ms' -and $x.console -match '0:17 2\d\dms 멈춤 - 게임 창이 뒤에 있었음\(맨 앞: 점검 프로그램 창\), 프로그램 응답 없음') '요약: 멈춤 기록(시작 시각·길이·원인·그때 상태)'
       Expect ($x.console -match '측정 중 윈도우 이벤트\(게임 멈춤 관련 경고·오류\): 그래픽 드라이버 1번 · 노하드 연결 2번 · 저장 장치 1번 · 하드웨어\(WHEA\) 1번 · 프로그램 응답 없음·오류 2번 · CPU 속도 제한 1번\r?\n') '요약: 윈도우 이벤트 종류별 횟수(끝까지 읽음)'
       # 읽은 기록: 21개 중 USB 메모리의 것은 읽을 때 버림 → 20개
       Expect ($x.log -match '윈도우 이벤트: 멈춤 관련 경고·오류 8묶음 · 읽은 기록 20개 \(' -and $x.log -match '0\.2초 넘게 멈춘 때 3번\(그중 게임 창을 내려 둔 때 1번\)' -and $x.log -match '저장 900ms') '진단 기록: 이벤트·멈춤·1초마다 저장 장치 응답'
       # 진단 기록의 멈춤마다 줄: 시각·길이·Alt+Tab 근거(직전 기록·멈춘 동안 기록의 맨 앞 창)와 판정
-      Expect ($x.log -match '멈춤 0:04 1\.5초 \([\d.]+~[\d.]+초\) · 직전 기록 게임 창 · 멈춘 동안 기록 \d개\(다른 창 0개(, 첫 기록 게임 창)?\) → 게임 멈춤' -and $x.log -match '멈춤 0:17 2\d\dms \([\d.]+~[\d.]+초\) · 직전 기록 다른 창 · [^\r\n]*→ Alt\+Tab\r?\n') '진단 기록: 멈춤마다 근거와 판정(게임 멈춤·Alt+Tab)'
+      Expect ($x.log -match '멈춤 0:04 1\.5초 \([\d.]+~[\d.]+초\) · 직전 기록 게임 창 · 멈춘 동안 기록 \d개\(다른 창 0개(, 첫 기록 게임 창)?\) → 게임 멈춤' -and $x.log -match '멈춤 0:17 2\d\dms \([\d.]+~[\d.]+초\) · 직전 기록 다른 창 · [^\r\n]*→ Alt\+Tab · 맨 앞: 점검 프로그램 창\r?\n') '진단 기록: 멈춤마다 근거와 판정(게임 멈춤·Alt+Tab)'
       # 게이트웨이가 핑에 답하지 않음(핑 차단): 응답 없음 판정은 하되 멈춤의 원인(게이트웨이 핑 손실)·그때 상태(핑 손실)로는 안 씀
       Expect ($j.ping.gw.loss -eq 100 -and (HasVerdict $j '^게임 중 게이트웨이 핑 응답 없음') -and -not @($fz | Where-Object { @($_.why) -contains 'net' -or $_.gw -eq -1 }).Count -and $x.console -notmatch '핑 손실') ('핑에 답하지 않는 게이트웨이: 응답 없음 판정만, 멈춤 원인·상태에는 없음 (실제 손실 {0}%: {1})' -f $j.ping.gw.loss, $fzTxt)
+    }
+    'focus' {
+      # 알림 창 셋: 4.6~5.8초 KakaoTalk 은 1초마다 기록도 봄(5초 기록 - 그때 1.2초 멈춤), 나머지 둘은 맨 앞 창 감시만 봄 - 10.3~10.7초 KakaoTalk(0.5초 멈춤),
+      #  15.3초 Discord → 15.4초 알림 창을 닫고 바탕 화면(explorer) → 15.6초 게임(1.5초 멈춤). 멈춤 셋 모두 다른 프로그램 창이 잠깐 앞에 온 때(pop - 웹 앱은
+      #  흐리게 안 함), 이름은 먼저 앞에 온 프로그램(explorer 아님), 1초 넘는 멈춤은 '문제 아니에요'가 아니라 알림 창 판정을 가리킴. 1초 기록이 본 알림 창 때
+      #  (awayPopS)는 '게임 창이 맨 앞에 없었어요' 판정에서 빼고(점검하는 사람이 게임에서 나간 게 아님), 사용률은 그 기록을 빼고 다시 냄
+      $ee = ExpExS $x $Seconds
+      # 1초 기록 중 알림 창(KakaoTalk 4243)을 본 것: 보통 5초 기록 하나(기록이 0.6초 넘게 밀리면 4초 기록도)
+      $kS = @([regex]::Matches([string]$x.log, '(?m)^\[[^\]]+\]\s+\d+\.\d초 CPU .* 앞 4243 FPS')).Count
+      Expect ((Between $kS 1 2) -and $j.awayS -eq $kS -and $j.awayPopS -eq $kS -and $null -ne $j.usageExS -and $j.usageExS -ge $kS) ('1초 기록이 본 알림 창: 게임 창이 맨 앞에 없던 초 = 그중 알림 창 때(판정에서 뺌)·사용률은 그 기록을 빼고 (실제 1초 기록 {0}개, awayS {1}, awayPopS {2}, usageExS {3})' -f $kS, $j.awayS, $j.awayPopS, $j.usageExS)
+      $zs = @($j.frz | Sort-Object { [int]$_.t }); $z0 = $zs[0]; $z = $zs[1]; $z2 = $zs[2]
+      Expect ($j.frzN -eq 3 -and $j.frzAwN -eq 3 -and $zs.Count -eq 3 -and $z0.t -eq 4 -and (Between $z0.ms 1180 1220) -and @($z0.why) -contains 'away' -and $z0.fg -eq 'KakaoTalk' -and $z0.pop -eq 'KakaoTalk' -and $z.t -eq 10 -and (Between $z.ms 480 520) -and @($z.why) -contains 'away' -and $z.fg -eq 'KakaoTalk' -and $z.pop -eq 'KakaoTalk' -and $z2.t -eq 15 -and (Between $z2.ms 1480 1520) -and @($z2.why) -contains 'away' -and $z2.fg -eq 'Discord' -and $z2.pop -eq 'Discord') ('멈춤 3번은 다른 프로그램 창(KakaoTalk 둘·Discord)이 잠깐 앞에 온 때 (실제 {0}번·그중 다른 창 {1}번: {2})' -f $j.frzN, $j.frzAwN, (@($zs | ForEach-Object { '{0}초 {1}ms {2} 맨 앞 {3} 먼저 {4}' -f $_.t, $_.ms, (@($_.why) -join ','), $_.fg, $_.pop }) -join ' / '))
+      Expect ($j.fps.freezeN -eq 2 -and $j.frz1N -eq 0 -and $j.frz1Pop -eq 2 -and $null -eq $j.frz1Ms) ('1초 넘는 멈춤 2번은 모두 알림 창 때 (실제 freezeN {0}, frz1N {1}, frz1Pop {2}, frz1Ms {3})' -f $j.fps.freezeN, $j.frz1N, $j.frz1Pop, $j.frz1Ms)
+      Expect ($j.fps.stutters -eq 0 -and $j.fps.maxms -le 15 -and $j.fps.low1 -ge 120 -and (ExOk $j $ee) -and (Between $j.fps.exS 4.0 6.0)) ('그 때를 빼고 계산: 끊김 0·최대 15ms 이하·1% 최저 120 이상·뺀 시간은 기록으로 셈한 {2:0.00}초 ±0.15 (실제 끊김 {0}, 최대 {1}ms, 1% 최저 {3}, 뺀 {4}초)' -f $j.fps.stutters, $j.fps.maxms, $ee.ex, $j.fps.low1, $j.fps.exS)
+      $fa = @($j.fgApps); $faS = (@($fa | ForEach-Object { '{0} {1}번 {2}초 먼저 {3}' -f $_.n, $_.c, $_.s, $_.b }) -join ' / ')
+      Expect ($fa.Count -eq 3 -and $fa[0].n -eq 'KakaoTalk' -and $fa[0].c -eq 2 -and $fa[0].b -eq 2 -and (Between $fa[0].s 1.55 1.65) -and $fa[1].n -eq 'explorer' -and $fa[1].c -eq 1 -and $fa[1].b -eq 0 -and (Between $fa[1].s 0.15 0.25) -and $fa[2].n -eq 'Discord' -and $fa[2].c -eq 1 -and $fa[2].b -eq 1 -and (Between $fa[2].s 0.05 0.15)) ('맨 앞에 온 프로그램 KakaoTalk 2번 1.6초·explorer 0.2초·Discord 0.1초(먼저 앞에 온 것 KakaoTalk 2번·Discord 1번) (실제 {0})' -f $faS)
+      Expect ((HasVerdict $j '^측정 중 다른 프로그램 창이 잠깐 게임 창 앞에 왔어요\(KakaoTalk 2번, Discord 1번\) - 알림·팝업 창이 게임 창을 가리면 끊기거나 전체 화면이 풀려요\(FPS·1% 최저·끊김은 그 때를 빼고 계산했어요\)\. 직접 바꾼 게 아니면 그 프로그램의 알림을 끄거나 시작 프로그램에서 빼세요\(안티치트·PC방 관리 프로그램은 빼지 말고 알림 설정만 확인\)$') -and (HasVerdict $j '^게임 화면이 1초 넘게 멈춘 적 2번\(가장 길게 1\.5초\) - 다른 프로그램 창이 잠깐 게임 창 앞에 온 때예요\(아래 판정 참고\)$') -and -not (HasVerdict $j '맨 앞에 없었어요|끊긴 프레임이 전체 시간|1% 최저 .*절반 미만|끊김\(스터터\)|문제 아니에요|Alt\+Tab\) 시간일 수|explorer')) ('판정: 알림 창(먼저 앞에 온 프로그램과 횟수)·1초 넘는 멈춤은 그 판정을 가리킴·게임 창이 맨 앞에 없던 시간 판정 없음 (실제 {0})' -f (@($j.verdicts) -join ' / '))
+      Expect ($x.console -match '게임 창 대신 맨 앞에 온 프로그램\(0\.05초마다 확인 · 게임 창이 아닌 때 모두 3번\): KakaoTalk 2번 1\.6초 · explorer\(바탕 화면·작업 표시줄\) 1번 0\.2초 · Discord 1번 0\.1초' -and $x.console -match '게임 창이 뒤에 있던\(Alt\+Tab·다른 프로그램 창\) 때를 앞뒤로 넉넉히 잡아 [\d.]+초는 FPS·1% 최저·끊김 계산에서 뺐어요' -and $x.console -match '멈춤 기록 - 0\.2초 넘게 멈춘 때 3번 \(게임 창이 뒤에 있던 때 3번 포함\):' -and $x.console -match '0:04 1\.2초 멈춤 - 다른 프로그램 창이 잠깐 앞에 옴\(맨 앞: KakaoTalk\)' -and $x.console -match '0:10 \d{3}ms 멈춤 - 다른 프로그램 창이 잠깐 앞에 옴\(맨 앞: KakaoTalk\)' -and $x.console -match '0:15 1\.5초 멈춤 - 다른 프로그램 창이 잠깐 앞에 옴\(맨 앞: Discord\)' -and $x.console -notmatch '게임 창이 뒤에 있었음') '요약: 맨 앞에 온 프로그램(윈도우 셸은 쉬운 이름)·뺀 시간·멈춤 기록(다른 프로그램 창이 잠깐 앞에 옴)'
+      # 진단 기록: 감시 요약·구간마다 먼저 앞에 온 프로그램, 감시로만 찾은 다른 창 → 뺄 구간(시각은 첫 1초 기록이 밀린 만큼 늦을 수 있어 숫자를 잡아 비교 -
+      #  구간 길이 0.4·0.3초, 뺄 구간 = 앞 0.1초·뒤 0.5초, 시작은 정한 시각부터 0.7초 안. 1초 기록이 본 4.6초 알림 창은 1초 기록의 다른 창 구간으로 빼서
+      #  여기에 없음), 멈춤 줄(1초 기록이 본 4초 멈춤은 그냥 Alt+Tab - 기록이 크게 밀리면 감시로), 뺀 FPS
+      $fwL = @([regex]::Matches([string]$x.log, '맨 앞 창 감시로만 찾은 다른 창 ([\d.]+)~([\d.]+)초 (\S+) → 뺄 구간 ([\d.]+)~([\d.]+)초') | ForEach-Object { [pscustomobject]@{ a = [double]$_.Groups[1].Value; b = [double]$_.Groups[2].Value; n = $_.Groups[3].Value; lo = [double]$_.Groups[4].Value; hi = [double]$_.Groups[5].Value } })
+      $fwOk = $fwL.Count -eq 2
+      foreach ($cs in @(@('KakaoTalk', 0.4, 10.3), @('Discord', 0.3, 15.3))) {
+        $m = @($fwL | Where-Object { $_.n -eq $cs[0] })
+        $fwOk = $fwOk -and $m.Count -eq 1 -and [math]::Abs(($m[0].b - $m[0].a) - $cs[1]) -le 0.015 -and [math]::Abs($m[0].lo - ($m[0].a - 0.1)) -le 0.015 -and [math]::Abs($m[0].hi - ($m[0].b + 0.5)) -le 0.015 -and $m[0].a -ge $cs[2] -and $m[0].a -lt $cs[2] + 0.7
+      }
+      Expect ($x.log -match '맨 앞 창 감시\(0\.05초마다\): 바뀐 순간 8번 · 게임 창이 아닌 때 3번' -and $x.log -match '초\(1\.20초\) KakaoTalk · 잠깐 앞에 온 다른 프로그램: KakaoTalk' -and $x.log -match '초\(0\.40초\) KakaoTalk · 잠깐 앞에 온 다른 프로그램: KakaoTalk' -and $x.log -match '초\(0\.30초\) Discord → explorer · 잠깐 앞에 온 다른 프로그램: Discord' -and $fwOk -and $x.log -match '멈춤 0:04 1\.2초 [^\r\n]*→ Alt\+Tab(\(맨 앞 창 감시 - 1초 기록은 못 봄\))? · 맨 앞: KakaoTalk · 잠깐 앞에 온 다른 프로그램: KakaoTalk\r?\n' -and $x.log -match '멈춤 0:10 \d{3}ms [^\r\n]*→ Alt\+Tab\(맨 앞 창 감시 - 1초 기록은 못 봄\) · 맨 앞: KakaoTalk · 잠깐 앞에 온 다른 프로그램: KakaoTalk\r?\n' -and $x.log -match '멈춤 0:15 1\.5초 [^\r\n]*→ Alt\+Tab\(맨 앞 창 감시 - 1초 기록은 못 봄\) · 맨 앞: Discord · 잠깐 앞에 온 다른 프로그램: Discord\r?\n' -and $x.log -match ('다른 창 구간 3개\(맨 앞 창 감시로만 찾은 짧은 것 2개\) · Alt\+Tab 멈춤 3개 [^\r\n]* 계산 ' + $calcX)) ('진단 기록: 감시 요약·구간 이름·짧은 다른 창의 뺄 구간·멈춤 줄·뺀 FPS (감시로만 찾은 것: {0})' -f (@($fwL | ForEach-Object { '{0}~{1} {2} → {3}~{4}' -f $_.a, $_.b, $_.n, $_.lo, $_.hi }) -join ' / '))
     }
     'frzmany' {
       # 멈춤이 많음(30초): 0.2초 넘게 멈춘 때 20번(그중 게임 창을 내려 둔 때 4번). 12개만 남길 때 Alt+Tab 이 아닌 멈춤을 9개 이상 먼저(긴 순서),
@@ -577,9 +635,11 @@ foreach ($r in $runs) {
       Expect (HasVerdict $j '^게임 화면이 1초 넘게 멈춘 적 1번\(가장 길게 3초, 게임 창을 내려 둔 때 1번은 뺌\) - 저장 장치·램 부족·그래픽 드라이버 오류') ('판정: 1초 넘는 멈춤(Alt+Tab 때는 뺌) - 확인할 것 (실제 {0})' -f (@($j.verdicts | Where-Object { $_ -match '1초 넘게' }) -join ' / '))
       Expect (HasVerdict $j '^측정 중 \d+초 동안 게임 창이 맨 앞에 없었어요') '판정: 게임 창이 맨 앞에 없던 시간'
       Expect (HasVerdict $j '^게임 화면이 0\.2초 넘게 멈춘 때 2번이 저장 장치 응답이 느려진 때\(최고 \d+(\.\d)?ms\)와 겹침') ('판정: 멈춤과 겹친 저장 장치 멈춤 2번 (실제 {0})' -f (@($j.verdicts | Where-Object { $_ -match '저장 장치 응답이' }) -join ' / '))
-      # 저장 장치: D: 가 멈춘 동안은 그 사이 시간(약 1000ms), 기다리는 것이 생긴 첫 조회는 뺌(그때는 C: 0.3ms), USB 메모리(E: 2000ms)·모두 합친 값은 안 씀
-      $dkv = @($j.tl.disk | Where-Object { $null -ne $_ })
-      Expect ((Between $j.disk.latMax 800 1500) -and (Between @($dkv | Where-Object { $_ -ge 800 }).Count 1 3) -and -not @($dkv | Where-Object { $_ -lt 800 -and $_ -ne 0.3 -and $_ -ne 3 }).Count) ('저장 장치 응답: 멈춘 D: 약 1000ms, 나머지 3ms(D: 가 쉬던 때 C: 0.3ms) (실제 {0})' -f ($dkv -join ','))
+      # 저장 장치: D: 가 멈춘 동안은 그 사이 시간(조회 간격 - 보통 약 1000ms), 기다리는 것이 생긴 첫 조회는 뺌(그때는 C: 0.3ms), USB 메모리(E: 2000ms)·모두 합친 값은 안 씀.
+      #  부하로 1초 기록이 늦었다가 따라잡으면 조회 간격이 1초보다 길거나 짧아(예: 1446·549ms) 멈춘 동안의 값은 1~3개·각각 0.1~2초·합 0.9~3.1초(멈춘 3초 중 첫 조회 뒤)로 봄
+      $dkv = @($j.tl.disk | Where-Object { $null -ne $_ }); $dkS = @($dkv | Where-Object { $_ -ne 0.3 -and $_ -ne 3 })
+      $dkSum = [double](@($dkS | Measure-Object -Sum).Sum)
+      Expect ((Between $j.disk.latMax 800 2000) -and (Between $dkS.Count 1 3) -and -not @($dkS | Where-Object { $_ -lt 100 -or $_ -gt 2000 }).Count -and (Between $dkSum 900 3100)) ('저장 장치 응답: 멈춘 D: 조회 간격(보통 약 1000ms)·합 0.9~3.1초, 나머지 3ms(D: 가 쉬던 때 C: 0.3ms) (실제 {0})' -f ($dkv -join ','))
       # 윈도우 이벤트 15묶음 → 12묶음: 종류마다 하나씩 먼저(그래픽 드라이버·프로그램 응답 없음·랜카드 중 오류 수준·CPU 속도 제한), 남는 자리는 중요한 종류부터 이른 것
       $ev = @($j.ev); $evTxt = (($ev | ForEach-Object { '{0}:{1}/{2} {3}초 {4}번' -f $_.k, $_.src, $_.id, $_.t, $_.n }) -join ' · ')
       $nicE = @($ev | Where-Object { $_.k -eq 'nic' })
@@ -646,9 +706,9 @@ foreach ($r in $runs) {
       Expect ((HasVerdict $j '^측정 중 \d초 동안 게임 창이 맨 앞에 없었어요\(Alt\+Tab·다른 창\) - FPS·1% 최저·끊김·사용률·전력은 그 시간을 빼고 계산했어요\(그래프에는 그대로 나와요\)') -and -not (HasVerdict $j '끊긴 프레임이 전체 시간|1% 최저 .*절반 미만') -and $x.console -match '게임 창을 내려 둔\(Alt\+Tab\) 때를 앞뒤로 넉넉히 잡아 [\d.]+초는 FPS·1% 최저·끊김 계산에서 뺐어요' -and $x.log -match '게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 2개 · Alt\+Tab 멈춤 1개') ('판정·요약·진단 기록: 뺀 시간 안내, 끊김·1% 최저 판정 없음 (실제 {0} / {1})' -f (@($j.verdicts | Where-Object { $_ -match '맨 앞에|끊긴|최저' }) -join ' / '), ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 FPS[^\r\n]*')).Value)
       Expect ((HasVerdict $j '^게임 화면이 1초 넘게 멈춘 적 1번\(가장 길게 4\.9초\) - 모두 게임 창을 내려 둔\(Alt\+Tab\) 때라 문제 아니에요') -and (HasVerdict $j '^측정 중 \d초 동안 게임 창이 맨 앞에 없었어요')) ('판정: 멈춤은 모두 Alt+Tab 때·게임 창이 맨 앞에 없던 시간 (실제 {0})' -f (@($j.verdicts | Where-Object { $_ -match '멈춘 적|맨 앞에' }) -join ' / '))
       # 진단 기록: 멈춘 동안 기록에 게임 창도 있고(돌아온 뒤 첫 프레임 전) 첫 기록은 다른 창 → Alt+Tab
-      $ok = $x.log -match '멈춤 0:02 4\.9초 \([\d.]+~[\d.]+초\) · 직전 기록 (게임 창|없음) · 멈춘 동안 기록 (\d)개\(다른 창 (\d)개, 첫 기록 다른 창\) → Alt\+Tab\r?\n'
+      $ok = $x.log -match '멈춤 0:02 4\.9초 \([\d.]+~[\d.]+초\) · 직전 기록 (게임 창|없음) · 멈춘 동안 기록 (\d)개\(다른 창 (\d)개, 첫 기록 다른 창\) → Alt\+Tab · 맨 앞: 점검 프로그램 창\r?\n'
       Expect ($ok -and [int]$matches[2] -gt [int]$matches[3] -and [int]$matches[3] -ge 2) ('진단 기록: 멈춘 동안 기록 중 마지막은 게임 창이어도 첫 기록(다른 창)으로 Alt+Tab (실제 {0})' -f $(if ($ok) { $matches[0].Trim() } else { ([regex]::Match([string]$x.log, '멈춤 0:0\d[^\r\n]*')).Value }))
-      Expect ($x.console -match '0:02 4\.9초 멈춤 - 게임 창이 뒤에 있었음\(Alt\+Tab\)') '요약: 멈춤 기록(Alt+Tab)'
+      Expect ($x.console -match '0:02 4\.9초 멈춤 - 게임 창이 뒤에 있었음\(맨 앞: 점검 프로그램 창\)') '요약: 멈춤 기록(Alt+Tab)'
       Expect ($x.log -match ('게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 2개 · Alt\+Tab 멈춤 1개 · 뺀 프레임 \d+개\([\d.]+초\) → [^\r\n]* · 계산 {0}\r?\n' -f $calcX)) ('진단 기록: 뺀 FPS 계산 방식 {0} (실제 {1})' -f $calcX, ([regex]::Match([string]$x.log, '게임 창을 내려 둔 때 뺀 FPS[^\r\n]*')).Value)
     }
     'awaybg' {

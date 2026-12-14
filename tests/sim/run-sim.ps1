@@ -2,14 +2,18 @@
 # 가짜로 바꾸고 game-test.ps1 전체를 콘솔 모드로 끝까지 실행해 결과 코드(JSON)를 꺼내요.
 # 가짜 PresentMon(fakepm.py)·nvidia-smi(fake-nvidia-smi.py)·clip(fake-clip.sh)이 실제 시간에 맞춰 기록해요.
 # 사용: pwsh -NoProfile -File tests/sim/run-sim.ps1 -Scenario basic -Seconds 20 [-Out 결과.json]
-# 시나리오: basic copyvsync pause hitch longfreeze capped away awaybg legacy pm19 pm20 lowhz hzaway desk60 stretch qhdlink bgload procfail nogame untilstop untilquick gameexit freezelog frzmany noadmin nopm pmfail pmexit nonv dup (check-sim.ps1 참고)
+# 시나리오: basic copyvsync pause hitch longfreeze capped away awaybg legacy pm19 pm20 lowhz hzaway desk60 stretch qhdlink bgload procfail nogame untilstop untilquick gameexit untilerr errshort freezelog frzmany focus noadmin nopm pmfail pmexit nonv dup (check-sim.ps1 참고)
 # basic: 지난 실행의 진단 기록이 있는 상태(-prev 로 밀려나야 함)·공유 폴더(-Share) 사용(결과 파일·진단 기록 사본)
 # untilstop: 멈출 때까지 측정(-UntilStop) - 28초째에 Enter, 그 전 4초는 끝내려고 이 창으로 나와 있음(나가기 직전 0.3초 멈춤 = 끝내려고 나간 때),
 #  시간별 그래프는 10칸 이하로 묶음(PCB_TL_MAX). CPU 는 1초마다 40·50·60% 를 돌아가며(3초씩 묶은 칸의 평균은 50%)
 # untilquick: 멈출 때까지 측정 - 게임 창이 맨 앞인 채로 28번째 기록 뒤 곧바로 Enter(끝에 다른 창 기록이 없어 잘라 낼 것이 없음). 가짜 PresentMon 은
 #  그 기록 0.15초 뒤부터 멈춤 없이 백그라운드 20fps(끝내려고 나간 때) → 잘라 낸 기록이 없어도 마지막 게임 창 기록 뒤의 프레임은 빼야 함
 # gameexit: 멈출 때까지 측정 중 게임이 먼저 꺼짐 - 21번째 기록 뒤에 게임 프로세스가 끝나고 런처(꺼지지 않는 프로세스, 그래픽 30%·4fps)가 맨 앞,
-#  26번째 초에 Enter. 꺼진 게임을 측정 중 적어 둔 이름으로 찾고(런처를 게임으로 잡지 않음) 런처를 보던 마지막 5초는 빼야 함
+#  26번째 초에 Enter. 꺼진 게임을 측정 중 적어 둔 이름으로 찾고(런처를 게임으로 잡지 않음) 런처를 보던 마지막 5초는 빼야 함.
+#  런처 창은 1초마다 기록 사이(21·22번째 기록의 가운데)에 먼저 맨 앞에 옴(맨 앞 창 감시만 그 순간을 봄) - 끝 구간이라 알림 창이 아님
+# untilerr: 멈출 때까지 측정 중 측정 반복 안에서 예기치 않은 오류(22번째 1초 기록에서 가짜 FgPid 가 throw) - 그때까지 잰 21초로 결과를 내야 함
+# errshort: 정한 시간 측정 중 10번째 1초 기록에서 같은 오류 - 9초뿐이라 결과 없이 알림만(종료 코드 0, 임시 파일 정리)
+#  (측정 시간을 최대 60분으로 두면 결과의 측정 시간·맨 앞 창 감시 구간이 그때까지 늘어남)
 # legacy·pm19·pm20: 옛 PresentMon 1.3(결과 파일·PresentMon 시작부터 초 시각)·1.9(표준 출력 UTF-8·QPCTime)·2.0(열 이름이 다름·화면에 못 나간
 #  프레임은 DisplayedTime 0) - 셋 다 측정 시작부터 6.4초에 1.5초 멈춤
 # awaybg: 테두리 없는 창 게임 - 2.6~8.6초에 다른 창이 맨 앞, 게임은 그동안 멈추지 않고 20fps(백그라운드 FPS 제한)로 계속 그림(그 프레임은 FPS 계산에서 빠져야 함)
@@ -20,6 +24,9 @@
 # frzmany(30초): 멈춤이 많음 - 0.2~0.3초 끊김 15번, 게임 창을 내려 둔 동안(6~12번째 초) 멈춤 4번(5.9초부터 4초 1번 포함 - 3초 진짜 멈춤보다 김), 15.2초부터 3초 멈춤(멈추고 1.7초 뒤에
 #  다른 창으로 감 - 멈춤에 대한 반응이라 Alt+Tab 이 아님, 그동안 D: 디스크가 끝난 것 없이 멈춤), 윈도우 이벤트 15묶음(랜카드 12가지·그래픽 드라이버·CPU 속도 제한·
 #  프로그램 응답 없음 - 응용 프로그램 로그는 읽는 도중 이벤트 로그 서비스가 응답 없음 → 15초 뒤 일부만 읽음)
+# focus: 알림 창 셋 - 4.6~5.8초 KakaoTalk 은 1초마다 기록도 봄(5초 기록), 나머지 둘은 맨 앞 창 감시만 봄(10.3~10.7초 KakaoTalk, 15.3초 Discord →
+#  15.4초 알림 창을 닫고 바탕 화면(explorer) → 15.6초 게임). 그때 전체 화면 게임처럼 안 그려 4.6초부터 1.2초·10.3초부터 0.5초·15.3초부터 1.5초 멈춤
+#  (가짜 PresentMon). 1초 기록이 본 알림 창 때는 게임 창이 맨 앞에 없던 시간 판정에서 빠져야 함(awayPopS)
 # 이름 끝에 -ps 를 붙이면(basic-ps 등) C# 대신 PowerShell 로 PresentMon 결과를 계산(두 방식 결과가 같은지 검사용)
 param([string]$Script = '', [string]$Scenario = 'basic', [int]$Seconds = 20, [int]$Delay = 2, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
@@ -54,6 +61,10 @@ if ($base -eq 'noadmin') { Patch $adminLine '$isAdmin = $false' } else { Patch $
 Patch '[System.Drawing.FontStyle]::Bold' "'Bold'"
 # 맨 앞 창 조회(user32)·인터넷 받기는 아래 가짜 함수로
 Patch 'function FgPid {' 'function FgPid_real {'
+# 맨 앞 창 감시(0.05초마다 보는 C# 스레드)도 아래 가짜로
+Patch 'function FgWStart {' 'function FgWStart_real {'
+Patch 'function FgWStop {' 'function FgWStop_real {'
+Patch 'function FgWRead {' 'function FgWRead_real {'
 Patch 'function NetGet(' 'function NetGet_real('
 # 멈출 때까지(콘솔)의 키 확인·임시 폴더 공간 확인도 가짜로(모의 실행은 입력 창이 없고, 이 PC 디스크와 상관없게)
 Patch 'function StopKey {' 'function StopKey_real {'
@@ -108,7 +119,7 @@ $global:gtsimCalls = New-Object System.Collections.ArrayList; $global:gtsimMeasu
 #  untilstop: 게임 창이 맨 앞인 마지막 조회(24번째) 때의 Stopwatch 값을 GTSIM_TEND 파일에 남겨 가짜 PresentMon 이 그 바로 뒤에 멈춤(끝내려고 나간 때),
 #  untilquick: 마지막 조회(28번째) 때 - 가짜 PresentMon 이 그 바로 뒤부터 백그라운드 20fps
 $global:gtsimM0 = $null
-if ($base -in @('basic', 'pause', 'hitch', 'longfreeze', 'freezelog', 'frzmany', 'away', 'awaybg', 'legacy', 'pm19', 'pm20')) { $env:GTSIM_T0 = Join-Path $work 't0.txt' } else { Remove-Item Env:GTSIM_T0 -ErrorAction SilentlyContinue }
+if ($base -in @('basic', 'pause', 'hitch', 'longfreeze', 'freezelog', 'frzmany', 'away', 'awaybg', 'focus', 'legacy', 'pm19', 'pm20')) { $env:GTSIM_T0 = Join-Path $work 't0.txt' } else { Remove-Item Env:GTSIM_T0 -ErrorAction SilentlyContinue }
 if ($base -in @('untilstop', 'untilquick')) { $env:GTSIM_TEND = Join-Path $work 'tend.txt' } else { Remove-Item Env:GTSIM_TEND -ErrorAction SilentlyContinue }
 # 측정 시작부터 몇 초 지났는지(측정 전이면 -1): 측정이 밀려도 가짜 값이 가짜 PresentMon 의 멈춤과 같은 시각에 맞게
 function SimEl { if ($null -eq $global:gtsimM0) { return -1 }; return ([Diagnostics.Stopwatch]::GetTimestamp() - $global:gtsimM0) / [double][Diagnostics.Stopwatch]::Frequency }
@@ -145,9 +156,12 @@ switch ($base) {
 }
 # 모의 함수는 game-test.ps1 의 스크립트 범위에서 불리므로 $global: 로만 상태를 씀
 function FgPid {
-  $global:gtsimFg++
+  $global:gtsimFg++; $global:gtsimQPrev = $global:gtsimQNow; $global:gtsimQNow = [Diagnostics.Stopwatch]::GetTimestamp()
   if ($global:gtsimFg -eq 1) { $global:gtsimM0 = [Diagnostics.Stopwatch]::GetTimestamp(); if ($env:GTSIM_T0) { [IO.File]::WriteAllText($env:GTSIM_T0, [string]$global:gtsimM0) } }
   if ($env:GTSIM_TEND -and $global:gtsimFg -eq $(if ($global:gtsimScenario -eq 'untilquick') { 28 } else { 24 })) { [IO.File]::WriteAllText($env:GTSIM_TEND, [string][Diagnostics.Stopwatch]::GetTimestamp()) }
+  # untilerr: 22번째 조회(21초 기록 뒤)에서 측정 반복 안의 예기치 않은 오류 - 'sim: ' 으로 시작해 숨은 오류 검사에서는 빠짐
+  if ($global:gtsimScenario -eq 'untilerr' -and $global:gtsimFg -eq 22) { throw 'sim: 측정 반복 안에서 예기치 않은 오류' }
+  if ($global:gtsimScenario -eq 'errshort' -and $global:gtsimFg -eq 10) { throw 'sim: 측정 반복 안에서 예기치 않은 오류' }
   # hzaway: 3~16번째 초에 다른 창(이 pwsh)이 맨 앞 - 그동안 화면은 바탕 화면 모드
   $hi = @{ hzaway = 16 }[$global:gtsimScenario]
   $aw = [bool]($hi -and $global:gtsimFg -ge 3 -and $global:gtsimFg -le $hi)
@@ -169,12 +183,43 @@ function FgPid {
   if ($global:gtsimScenario -eq 'frzmany') { $el = SimEl; if (($el -ge 5.7 -and $el -lt 12.5) -or ($el -ge 16.9 -and $el -lt 17.9)) { $aw = $true } }
   # gameexit: 22번째 조회부터 게임이 꺼져 있고 런처 창이 맨 앞(게임 창 기록은 1~21번째)
   if ($global:gtsimScenario -eq 'gameexit' -and $global:gtsimFg -ge 22) {
-    if (-not $global:gtsimDead) { $global:gtsimDead = $true; try { $global:gtsimGame.Kill() } catch {} }
-    [PcbDispGt]::Away = $true; return $global:gtsimHelper.Id
+    if (-not $global:gtsimDead) {
+      $global:gtsimDead = $true; try { $global:gtsimGame.Kill() } catch {}
+      # 런처 창은 1초마다 기록 사이(앞 기록과 이 기록의 가운데)에 먼저 맨 앞에 옴 - 맨 앞 창 감시만 그 순간을 봄(1초 기록이 밀려도 늘 그 사이)
+      if ($null -ne $global:gtsimQPrev) { [void]$global:gtsimFgT.Add([pscustomobject]@{ q = [long](($global:gtsimQPrev + $global:gtsimQNow) / 2); p = [int]$global:gtsimHelper.Id; n = 'Launcher' }); $global:gtsimFgLast = $global:gtsimHelper.Id }
+    }
+    [PcbDispGt]::Away = $true; return (SimFgRec $global:gtsimHelper.Id 'Launcher')
   }
+  # focus: 4.6~5.8초 KakaoTalk 알림 창은 1초마다 기록도 봄(5초 기록 - 4·6초 기록과는 0.6·0.2초 떨어져 그 하나만)
+  if ($global:gtsimScenario -eq 'focus') { $el = SimEl; if ($el -ge 4.6 -and $el -lt 5.8) { [PcbDispGt]::Away = $true; return (SimFgRec 4243 'KakaoTalk') } }
   [PcbDispGt]::Away = $aw
-  if ($aw) { return $PID }
-  return $global:gtsimPid
+  if ($aw) { return (SimFgRec $PID 'pwsh') }
+  return (SimFgRec $global:gtsimPid 'TslGame')
+}
+# 맨 앞 창 감시(진짜는 0.05초마다 보는 C# 스레드)도 가짜로: 시간으로 정한 시나리오(away·awaybg·freezelog·frzmany·focus)는 위 FgPid 와 같은
+#  일정표의 경계 시각(첫 FgPid 조회 기준 - 가짜 PresentMon 의 멈춤과 같은 시계), 조회 횟수로 정한 시나리오(hzaway·untilstop·gameexit)는 가짜 FgPid 가
+#  답을 바꾼 때(SimFgRec). focus: 4.6~5.8초 KakaoTalk(1초마다 기록 FgPid 도 봄), 감시만 10.3~10.7초 KakaoTalk(알림 창이 포커스를 뺏음),
+#  15.3초 Discord → 15.4초 explorer(알림 창을 닫고 바탕 화면을 거침) → 15.6초 게임을 봄. e: 감시가 끝난 시각(가짜 FgWStop 을 처음 부른 때)
+$global:gtsimFgT = New-Object System.Collections.ArrayList; $global:gtsimFgLast = $null; $global:gtsimW0 = $null; $global:gtsimWEnd = $null
+function SimFgRec($r, $nm) { if ($r -ne $global:gtsimFgLast) { [void]$global:gtsimFgT.Add([pscustomobject]@{ q = [Diagnostics.Stopwatch]::GetTimestamp(); p = [int]$r; n = [string]$nm }); $global:gtsimFgLast = $r }; return $r }
+function FgWStart { $global:gtsimW0 = [Diagnostics.Stopwatch]::GetTimestamp(); $global:gtsimWEnd = $null }
+function FgWStop { if ($null -ne $global:gtsimW0 -and $null -eq $global:gtsimWEnd) { $global:gtsimWEnd = [Diagnostics.Stopwatch]::GetTimestamp() } }
+function FgWRead {
+  if ($null -eq $global:gtsimW0) { return $null }
+  FgWStop
+  $F = [double][Diagnostics.Stopwatch]::Frequency; $gp = [int]$global:gtsimPid
+  $ev = New-Object System.Collections.ArrayList
+  [void]$ev.Add([pscustomobject]@{ q = [long]$global:gtsimW0; p = $gp; n = 'TslGame' })
+  # 일정표: @(초, 프로세스 번호, 이름) - 다른 창 구간은 이 pwsh(점검 프로그램 창), focus 는 알림 창 프로그램들
+  $win = @{ away = @(@(2.6, 5.6), @(13.6, 15.6)); awaybg = @(, @(2.6, 8.6)); freezelog = @(, @(15.2, 17.3)); frzmany = @(@(5.7, 12.5), @(16.9, 17.9)) }[$global:gtsimScenario]
+  $evT = $null
+  if ($global:gtsimScenario -eq 'focus') { $evT = @(@(4.6, 4243, 'KakaoTalk'), @(5.8, $gp, 'TslGame'), @(10.3, 4243, 'KakaoTalk'), @(10.7, $gp, 'TslGame'), @(15.3, 4244, 'Discord'), @(15.4, 4245, 'explorer'), @(15.6, $gp, 'TslGame')) }
+  elseif ($win) { $evT = @(foreach ($w in $win) { , @($w[0], $PID, 'pwsh'); , @($w[1], $gp, 'TslGame') }) }
+  if ($evT) {
+    if ($null -ne $global:gtsimM0) { foreach ($x in $evT) { [void]$ev.Add([pscustomobject]@{ q = [long]($global:gtsimM0 + [double]$x[0] * $F); p = [int]$x[1]; n = [string]$x[2] }) } }
+  } else { foreach ($e in $global:gtsimFgT) { if ($e.q -ge $global:gtsimW0) { [void]$ev.Add($e) } } }
+  $ev = @($ev | Where-Object { $_.q -le $global:gtsimWEnd } | Sort-Object q)
+  return @{ q = [long[]]@($ev | ForEach-Object { $_.q }); p = [int[]]@($ev | ForEach-Object { $_.p }); n = [string[]]@($ev | ForEach-Object { $_.n }); err = $null; e = [long]$global:gtsimWEnd }
 }
 function NetGet { param($url, $file, $timeoutS) throw 'sim: no network' }
 # untilstop·untilquick: 28번째 초가 끝날 때 Enter, gameexit: 26번째 초(그 전에는 아무 키도 안 누름)
@@ -348,7 +393,7 @@ $ErrorActionPreference = 'Continue'
 $con = Join-Path $work 'console.txt'
 $Error.Clear()
 if ($base -eq 'untilstop') { $env:PCB_TL_MAX = '10'; & $copy -NoGui -UntilStop -Delay $Delay -Seat 7 *> $con }
-elseif ($base -in @('gameexit', 'untilquick')) { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -UntilStop -Delay $Delay -Seat 7 *> $con }
+elseif ($base -in @('gameexit', 'untilquick', 'untilerr')) { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -UntilStop -Delay $Delay -Seat 7 *> $con }
 elseif ($base -eq 'basic') { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -Seconds $Seconds -Delay $Delay -Seat 7 -Share (Join-Path $work 'share') *> $con }
 else { Remove-Item Env:PCB_TL_MAX -ErrorAction SilentlyContinue; & $copy -NoGui -Seconds $Seconds -Delay $Delay -Seat 7 *> $con }
 $exitCode = $LASTEXITCODE

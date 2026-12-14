@@ -67,8 +67,9 @@ function NeedConsole {
     exit 1
   }
 }
-# 지금 맨 앞에 있는 창의 프로세스 번호(측정 중 게임을 내리고 다른 창을 본 시간을 세는 데 씀)
-function FgPid { if (-not $script:conOk) { return $null }; try { $h = [PcbCon.Win]::GetForegroundWindow(); if ($h -eq [IntPtr]::Zero) { return $null }; $fp = [uint32]0; [void][PcbCon.Win]::GetWindowThreadProcessId($h, [ref]$fp); if ($fp -gt 0) { return [int]$fp } } catch {}; return $null }
+# 지금 맨 앞에 있는 창의 프로세스 번호(측정 중 게임을 내리고 다른 창을 본 시간을 세는 데 씀). 응답 없는 창 대신 윈도우가 띄운 대체 창
+#  (창 종류 Ghost - 게임이 5초 넘게 멈추면 나옴, 주인은 dwm 등 다른 프로세스)은 모르는 것($null) - 게임 창을 내린 게 아님(확인은 아래 맨 앞 창 감시의 C#)
+function FgPid { if (-not $script:conOk) { return $null }; try { $h = [PcbCon.Win]::GetForegroundWindow(); if ($h -eq [IntPtr]::Zero) { return $null }; if ($script:fgwOk -and [PcbFgW]::IsGhost($h)) { return $null }; $fp = [uint32]0; [void][PcbCon.Win]::GetWindowThreadProcessId($h, [ref]$fp); if ($fp -gt 0) { return [int]$fp } } catch {}; return $null }
 if (-not $NoGui) { try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; [System.Windows.Forms.Application]::EnableVisualStyles(); $gui = $true } catch { $gui = $false } }
 if (-not $gui) { NeedConsole }
 # 바로가기(인수 포함)·관리자 권한으로 실행 등으로 cmd 가 이 프로그램만을 위해 콘솔을 만든 경우(콘솔에 cmd·PowerShell 뿐)에도 콘솔을 숨김.
@@ -654,6 +655,199 @@ function DispMax($w, $h, $dev) {
 }
 # 측정 전(아직 바탕 화면일 때) 화면 모드: 저장된 바탕 화면 모드를 못 읽으면 대신 씀
 $dispStart = DispCur
+
+# ---------- 맨 앞 창 감시 ----------
+# 1초마다의 기록 사이에 잠깐 다른 창이 앞에 온 것(알림·팝업 창이 포커스를 뺏음, 짧은 Alt+Tab)까지 잡으려고, 측정하는 동안 따로 도는 스레드가
+#  0.05초마다 맨 앞 창의 프로세스를 보고 바뀐 순간만 남김(Stopwatch 시각·프로세스 번호·이름 - 이름은 프로세스마다 처음 볼 때 한 번, 4000번까지.
+#  넘치면 그 순간 감시를 끝냄(Full) - 못 남긴 채 돌면 마지막 구간이 측정 끝까지 이어진 것처럼 보여서, 그 뒤는 1초마다 기록으로만).
+#  이 점검 프로그램의 콘솔 창(창 주인이 콘솔을 만든 cmd 등으로 나옴 - 윈도우 터미널이면 GetConsoleWindow 는 숨은 창이라 그 주인인 터미널 창)은
+#  이 프로세스로, 응답 없는 창 대신 윈도우가 띄운 대체 창(Ghost)은 0(맨 앞 창 없음 - 게임 창을 내린 게 아님)으로 남김. 스레드 안의 오류는 잡아 Err 에
+#  남김(점검 프로그램이 죽지 않게). 감시가 끝난 시각(E - 멈추거나 오류로 끝나거나 기록이 가득 찬 때)도 남겨 그 뒤로 이어지던 구간은 거기서 닫음.
+#  컴파일·실행이 안 되면 1초마다 기록만으로(예전처럼)
+$fgwSrc = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+public static class PcbFgW {
+  [DllImport("user32.dll")]
+  static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]
+  static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")]
+  static extern IntPtr GetConsoleWindow();
+  [DllImport("user32.dll")]
+  static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  static readonly object lk = new object();
+  // 응답 없는 창 대신 윈도우가 띄운 대체 창(창 종류 Ghost)인지
+  public static bool IsGhost(IntPtr h) {
+    if (h == IntPtr.Zero) return false;
+    StringBuilder s = new StringBuilder(64);
+    return GetClassName(h, s, 64) > 0 && s.ToString() == "Ghost";
+  }
+  static readonly List<long> qs = new List<long>();
+  static readonly List<int> ps = new List<int>();
+  static readonly List<string> ns = new List<string>();
+  static Thread th;
+  static volatile bool run;
+  // 감시가 끝난 시각(Stopwatch 값 - 멈추거나 오류로 끝난 때, 0 = 아직 돎)
+  static long endQ;
+  public static volatile string Err;
+  // 바뀐 순간이 Max 번을 넘어 감시를 끝냈는지(그 순간이 E)
+  public static volatile bool Full;
+  public const int Max = 4000;
+  // ms 마다 봄(10 아래는 10). 이미 도는 중이면 false(Stop 하고 다시)
+  public static bool Start(int ms) {
+    if (th != null && th.IsAlive) return false;
+    lock (lk) { qs.Clear(); ps.Clear(); ns.Clear(); endQ = 0; }
+    Err = null; Full = false; run = true;
+    int w = Math.Max(10, ms);
+    Thread t = new Thread(delegate () { Loop(w); });
+    t.IsBackground = true; t.Priority = ThreadPriority.AboveNormal; t.Name = "PcbFgW";
+    th = t; t.Start();
+    return true;
+  }
+  static void Loop(int ms) {
+    int last = -1;
+    Dictionary<int, string> names = new Dictionary<int, string>();
+    try {
+      int self; using (Process me = Process.GetCurrentProcess()) { self = me.Id; }
+      IntPtr con = GetConsoleWindow();
+      IntPtr lastH = IntPtr.Zero; int lastHp = 0;
+      while (run) {
+        int p = 0;
+        IntPtr h = GetForegroundWindow();
+        if (h != IntPtr.Zero && h == lastH) { p = lastHp; }
+        else if (h != IntPtr.Zero) {
+          // 윈도우 터미널: GetConsoleWindow 는 숨은 PseudoConsoleWindow 라 맨 앞에 안 옴 - 보이는 창은 그 주인(GA_ROOTOWNER = 3, 보통 콘솔이면 자기 자신)
+          if (h == con || (con != IntPtr.Zero && h == GetAncestor(con, 3))) { p = self; }
+          else if (IsGhost(h)) { p = 0; }
+          else { uint u; GetWindowThreadProcessId(h, out u); p = (int)u; }
+          lastH = h; lastHp = p;
+        }
+        if (p != last) {
+          long q = Stopwatch.GetTimestamp();
+          string n = null;
+          if (p > 0 && !names.TryGetValue(p, out n)) {
+            try { using (Process pr = Process.GetProcessById(p)) { n = pr.ProcessName; } } catch { n = null; }
+            names[p] = n;
+          }
+          // 가득 차면 그 순간을 감시가 끝난 때로 하고 끝냄
+          bool full = false;
+          lock (lk) { if (qs.Count < Max) { qs.Add(q); ps.Add(p); ns.Add(n); } else { if (endQ == 0) endQ = q; full = true; } }
+          if (full) { Full = true; break; }
+          last = p;
+        }
+        Thread.Sleep(ms);
+      }
+    } catch (Exception e) { Err = e.GetType().Name + ": " + e.Message; }
+    finally { lock (lk) { if (endQ == 0) endQ = Stopwatch.GetTimestamp(); } }
+  }
+  public static void Stop() {
+    run = false;
+    Thread t = th;
+    if (t != null) { try { t.Join(1000); } catch { } lock (lk) { if (endQ == 0) endQ = Stopwatch.GetTimestamp(); } }
+  }
+  public static long[] Q() { lock (lk) { return qs.ToArray(); } }
+  public static int[] P() { lock (lk) { return ps.ToArray(); } }
+  public static string[] N() { lock (lk) { return ns.ToArray(); } }
+  public static long E() { lock (lk) { return endQ; } }
+}
+'@
+$script:fgwOk = $false
+try { if (-not ('PcbFgW' -as [type])) { Add-Type -TypeDefinition $fgwSrc -IgnoreWarnings -ErrorAction Stop }; $script:fgwOk = $true } catch {}
+# 지난 측정의 감시가 남아 있으면(같은 PowerShell 창에서 Ctrl+C 로 끊은 뒤 다시 실행 등) 멈추고 새로 시작, 그래도 안 되면 감시 없이(지난 기록을 읽지 않게)
+function FgWStart { if (-not $script:fgwOk) { return }; try { if (-not [PcbFgW]::Start(50)) { [PcbFgW]::Stop(); if (-not [PcbFgW]::Start(50)) { $script:fgwOk = $false } } } catch { $script:fgwOk = $false } }
+function FgWStop { if (-not $script:fgwOk) { return }; try { [PcbFgW]::Stop() } catch {} }
+# 바뀐 순간 @{ q 시각(Stopwatch 값); p 프로세스 번호(0 = 맨 앞 창 없음); n 이름; err 스레드 오류; e 감시가 끝난 시각(0 = 모름); full 기록이 가득 차 끝남 },
+#  감시를 못 했으면 $null
+function FgWRead { if (-not $script:fgwOk) { return $null }; try { return @{ q = [long[]][PcbFgW]::Q(); p = [int[]][PcbFgW]::P(); n = [string[]][PcbFgW]::N(); err = [string][PcbFgW]::Err; e = [long][PcbFgW]::E(); full = [bool][PcbFgW]::Full } } catch { return $null } }
+# 바뀐 순간 → 게임 창이 아닌 구간 @{ a; b; n; k; pre; seg }(측정 시작 기준 초, [0, 감시가 끝난 때(측정 끝을 넘지 않게)] 로 자름 - 밖은 버림).
+#  pre: 게임 창이 아직 한 번도 맨 앞에 안 왔을 때 시작한 구간(카운트다운이 끝날 때 앞에 있던 런처·브라우저 등 - 게임 창 앞에 온 것이 아님).
+#  seg: 그동안 맨 앞이던 프로그램 차례 @{ p; n; a; b; sh(윈도우 셸) }. k: 게임 창 앞에 먼저 온 프로그램(이 점검 프로그램 창과 윈도우 셸 - 작업 전환·바탕 화면·
+#  작업 표시줄·시작 메뉴·검색·터치 키보드·잠금 화면 - 은 건너뜀: 알림 창이 포커스를 뺏은 뒤 Alt+Tab·바탕 화면을 거쳐 돌아와도 알림 창의 프로그램),
+#  n: 이름(k, 없으면 가장 오래 맨 앞이던 프로그램). 게임 = $ids(게임·PresentMon 이 본 프로세스) 또는 $uwp(UWP 게임 창 주인).
+#  프로세스 번호 0(맨 앞 창 없음 - 창이 바뀌는 순간·잠금·보안 화면)은 모르는 것이라 앞 상태를 이어 감(1초마다 기록과 같게). 이 점검 프로그램($self) 창은 '점검 프로그램 창'.
+#  감시가 측정보다 일찍 끝났으면($w.e - 스레드 오류 등) 이어지던 구간은 그때 닫음(그 뒤는 모름)
+function FgIvOf($w, $q0, $qf, $sec, $ids, $uwp, $self) {
+  if (-not $w -or $null -eq $w.q) { return }
+  $q = @($w.q); $p = @($w.p); $n = @($w.n); $sec = [double]$sec
+  $tEnd = $sec; if ($null -ne $w.e -and [long]$w.e -gt 0) { $tEnd = [math]::Min($sec, [math]::Max(0.0, ([double]$w.e - $q0) / $qf)) }
+  $shell = @('explorer', 'StartMenuExperienceHost', 'SearchHost', 'SearchApp', 'SearchUI', 'ShellExperienceHost', 'TextInputHost', 'LockApp')
+  $ivs = New-Object System.Collections.ArrayList; $cur = $null; $sg = $null; $seenG = $false
+  for ($k = 0; $k -lt $q.Count -and $k -lt $p.Count; $k++) {
+    $pk = [int]$p[$k]; if ($pk -le 0) { continue }
+    $t = [math]::Min($tEnd, [math]::Max(0.0, ([double]$q[$k] - $q0) / $qf))
+    if ($ids -contains $pk -or ($uwp -and $uwp.ContainsKey($pk))) {
+      $seenG = $true
+      if ($null -ne $cur) { $sg.b = $t; $cur.b = $t; [void]$ivs.Add($cur); $cur = $null; $sg = $null }
+      continue
+    }
+    if ($null -ne $sg -and $sg.p -eq $pk) { continue }
+    $nm = $(if ($pk -eq $self) { '점검 프로그램 창' } elseif ($k -lt $n.Count -and $n[$k]) { [string]$n[$k] } else { '알 수 없음' })
+    if ($null -eq $cur) { $cur = @{ a = $t; b = $tEnd; n = $null; k = $null; pre = (-not $seenG); seg = (New-Object System.Collections.ArrayList) } } else { $sg.b = $t }
+    $sg = @{ p = $pk; n = $nm; a = $t; b = $tEnd; sh = ($shell -contains $nm) }; [void]$cur.seg.Add($sg)
+  }
+  if ($null -ne $cur) { [void]$ivs.Add($cur) }
+  foreach ($iv in $ivs) {
+    if ($iv.b -le $iv.a) { continue }
+    $best = $null; foreach ($s in $iv.seg) { if ($null -eq $best -or ($s.b - $s.a) -gt ($best.b - $best.a)) { $best = $s } }
+    foreach ($s in $iv.seg) { if ($s.b -gt $s.a -and $s.n -ne '점검 프로그램 창' -and -not $s.sh) { $iv.k = $s.n; break } }
+    $iv.n = $(if ($iv.k) { $iv.k } else { $best.n })
+    $iv
+  }
+}
+# 멈춤(측정 시작 기준 x0 초에 시작)과 겹친 감시 구간: 멈추기 0.5초 전 ~ 시작하고 0.25초 안에 게임 창이 아니던 때가 있으면 그중 x0 에 가장 가까운 것
+#  (x0 을 품은 것, 없으면 가까운 것 - 같으면 x0 뒤에 시작한 것: 포커스를 뺏겨 멈춤)으로 @{ iv; n }, 없으면 $null.
+#  n: 멈추기 시작한 때(없으면 그 뒤 처음) 맨 앞이던 프로그램부터 윈도우 셸(작업 전환·바탕 화면·시작 메뉴 등 - Alt+Tab 하면 먼저 앞에 옴)이 아닌 첫 것,
+#  없으면 그 구간의 k(셸만 있던 구간이면 $null - 멈춤 기록에는 'Alt+Tab' 으로 나옴). 구간은 시간 순이라 반으로 나눠 찾음(감시 구간이 많아도 빠르게).
+#  (감시는 0.05초마다라 조금 넉넉히. 게임 창이 앞에 있는 채로 멈췄다가 0.25초 넘게 지나 다른 창으로 간 것은 아님)
+function FgHit($ivs, [double]$x0) {
+  $ivs = @($ivs); $lo = 0; $hi = $ivs.Count
+  while ($lo -lt $hi) { $md = [int][math]::Floor(($lo + $hi) / 2); if ([double]$ivs[$md].b -le $x0 - 0.5) { $lo = $md + 1 } else { $hi = $md } }
+  $hit = $null; $hd = [double]::MaxValue
+  for ($i = $lo; $i -lt $ivs.Count; $i++) {
+    $a = [double]$ivs[$i].a; $b = [double]$ivs[$i].b
+    if ($a -gt $x0 + 0.25) { break }
+    if ($b -le $x0 - 0.5) { continue }
+    $d = $(if ($a -le $x0 -and $b -gt $x0) { 0.0 } elseif ($a -gt $x0) { $a - $x0 } else { $x0 - $b + 1e-6 })
+    if ($d -lt $hd) { $hit = $ivs[$i]; $hd = $d }
+  }
+  if ($null -eq $hit) { return $null }
+  $sg = @($hit.seg); $i0 = -1
+  for ($i = 0; $i -lt $sg.Count; $i++) { if ([double]$sg[$i].a -le $x0 -and [double]$sg[$i].b -gt $x0) { $i0 = $i; break } }
+  if ($i0 -lt 0) { for ($i = 0; $i -lt $sg.Count; $i++) { if ([double]$sg[$i].b -gt $x0 - 0.5) { $i0 = $i; break } } }
+  $nm = $null
+  if ($i0 -ge 0) { for ($i = $i0; $i -lt $sg.Count; $i++) { if (-not $sg[$i].sh) { $nm = $sg[$i].n; break } } }
+  if (-not $nm) { $nm = $hit.k }
+  return @{ iv = $hit; n = $nm }
+}
+# 맨 앞 창 감시로만 찾은 다른 창 구간(1초마다 기록이 못 본 짧은 것): 1초 기록의 다른 창 구간($lo~$hi)과 안 겹치고, 끝내려고 나간 끝 구간
+#  ($tailLo 가 있고 측정 끝까지 이어짐)이 아닌 것. 감시는 0.05초마다라 앞 0.1초, 돌아온 뒤 게임이 다시 제대로 그리기까지 0.5초를 더한 뺄 구간 @{ lo; hi; iv }
+function FwWin($ivs, $lo, $hi, $tailLo, [double]$sec) {
+  $lo = @($lo); $hi = @($hi)
+  foreach ($iv in @($ivs)) {
+    $a = [double]$iv.a; $b = [double]$iv.b; $ov = $false
+    for ($w = 0; $w -lt $lo.Count -and $w -lt $hi.Count; $w++) { if ($a -le [double]$hi[$w] -and $b -ge [double]$lo[$w]) { $ov = $true; break } }
+    if ($ov -or ($null -ne $tailLo -and $b -ge $sec - 0.05)) { continue }
+    @{ lo = [math]::Max(0.0, $a - 0.1); hi = [math]::Min($sec, $b + 0.5); iv = $iv }
+  }
+}
+# 감시 구간마다 br: 잠깐 앞에 온 것(3초 아래 - 1초마다 기록이 봤든 못 봤든 같게. 그동안 1초 기록이 본 초는 게임 창이 맨 앞에 없던 시간 판정에서
+#  뺌 - $awayPopS). 끝내려고 나간 끝 구간($tailLo 가 있고 측정 끝까지 이어짐)과 게임 창이 아직 맨 앞에 안 왔을 때 시작한 구간(pre - 카운트다운이 끝날 때
+#  앞에 있던 런처 등)은 아님. pop: 그중 다른 프로그램(k)이 먼저 앞에 온 것(알림·팝업 창이 포커스를 뺏음 - 이 점검 프로그램 창·윈도우 셸만 있던
+#  것은 아님). 판정·fgBrief·fgApps.b·멈춤의 pp 에 씀(FPS 계산에서 뺄 구간은 FwWin)
+function FgMark($ivs, $tailLo, [double]$sec) {
+  foreach ($iv in @($ivs)) {
+    if ($null -eq $iv) { continue }
+    $br = [bool]((([double]$iv.b - [double]$iv.a) -lt 3) -and -not ($null -ne $tailLo -and [double]$iv.b -ge $sec - 0.05) -and -not $iv.pre)
+    $iv.br = $br; $iv.pop = [bool]($br -and $iv.k)
+  }
+}
 
 # ---------- 측정 중 함께 돈 프로그램 ----------
 # 측정 직전·직후의 프로세스별 누적 CPU 시간(성능 카운터)으로 측정 동안 CPU를 쓴 프로그램을 찾음.
@@ -1276,6 +1470,7 @@ try {
   $pingGw = New-Object System.Net.NetworkInformation.Ping; $pingEx = New-Object System.Net.NetworkInformation.Ping; $pingGs = New-Object System.Net.NetworkInformation.Ping
   $qpc0 = [System.Diagnostics.Stopwatch]::GetTimestamp()
   $swAll = [System.Diagnostics.Stopwatch]::StartNew(); $evT0 = Get-Date
+  FgWStart
   if ($untilStop) { $script:tmpFree0 = TmpFree }
   $liveMin = $null
   for ($sec = 0; $sec -lt $Seconds; $sec++) {
@@ -1361,6 +1556,7 @@ try {
       if (-not $script:finish -and ($sec % 15) -eq 14 -and $tl.Count -ge $minS -and (TmpLow)) { $script:finish = $true; $script:finishWhy = 'disk' }
     }
   }
+  FgWStop
   Write-Host ''
   if ($script:abort) {
     # 측정 중 [멈추기]: 기록은 버림(측정 도구·임시 파일은 아래 finally 에서 정리)
@@ -1416,14 +1612,37 @@ try {
   try { $pingGw.Dispose(); $pingEx.Dispose(); $pingGs.Dispose() } catch {}
   $script:measDone = $true
 } catch {
-  # 예기치 않은 오류(Ctrl+C 는 여기로 오지 않음): 기록해 두고 그때까지 잰 것으로 결과를 냄
+  # 예기치 않은 오류(Ctrl+C 는 여기로 오지 않음): 기록해 두고 그때까지 잰 것으로 결과를 냄(측정 시간도 그때까지 - 정한 시간·최대 시간으로 두면
+  #  결과의 측정 시간이 실제보다 길고 맨 앞 창 감시 구간이 그때까지 늘어남)
   $script:measErr = $_; Log ('측정 중 오류: {0}' -f ([string]$_.Exception.Message).Split("`n")[0].Trim())
+  if ($tl -and $tl.Count -gt 0) { $Seconds = [int][math]::Min($tl.Count, $(if ($untilStop) { $untilMax } else { $Seconds })) }
 } finally {
-  # 어떻게 끝나든(취소·오류·Ctrl+C) 측정 도구를 끄고 PresentMon 세션을 정리. 기록을 쓰지 않을 거면 임시 파일도 지움(Ctrl+C 중에도 되게 .NET 으로)
+  # 어떻게 끝나든(취소·오류·Ctrl+C) 맨 앞 창 감시를 멈추고(같은 PowerShell 창에서 다시 실행할 때 지난 감시가 남지 않게) 측정 도구를 끄고
+  #  PresentMon 세션을 정리. 기록을 쓰지 않을 거면 임시 파일도 지움(Ctrl+C 중에도 되게 .NET 으로)
+  FgWStop
   if ($nvProc) { try { if (-not $nvProc.HasExited) { $nvProc.Kill() } } catch {} }
   if ($pmProc) { try { if (-not $pmProc.HasExited) { $pmProc.Kill(); [void]$pmProc.WaitForExit(2000); PmStopSession } } catch {} }
   if ($script:abort -or (-not $script:measDone -and -not $script:measErr)) { foreach ($tf in $tmpFiles) { try { [System.IO.File]::Delete($tf) } catch {} } }
   if (-not $script:abort -and -not $script:measDone -and -not $script:measErr) { LogEnd '측정 중에 끝남(Ctrl+C - 기록 버림)' }
+}
+# 측정 중 예기치 않은 오류로 끝났으면 알림. 잰 시간이 최소 시간보다 짧으면 결과를 내지 않음(멈출 때까지에서 일찍 끝낸 때와 같게)
+if ($script:measErr) {
+  $mN = $(if ($tl) { [int]$tl.Count } else { 0 })
+  if ($mN -lt $minS) {
+    $meMsg = $(if ($mN -gt 0) { '측정 중 오류가 나 {0}초에서 끝났어요. {1}초 이상 재야 결과가 나와요 - 다시 재 주세요(오류 내용은 진단 기록에).' -f $mN, $minS } else { '측정을 시작하다 오류가 나 결과를 내지 못했어요 - 다시 재 주세요(오류 내용은 진단 기록에).' })
+    Say $meMsg Yellow
+    foreach ($tf in $tmpFiles) { try { [System.IO.File]::Delete($tf) } catch {} }
+    $script:abort = $true; $script:pfAllowClose = $true; try { if ($script:pf) { $script:pf.Close(); $script:pf.Dispose() } } catch {}
+    LogEnd '측정 중 오류 - 측정 시간이 짧아 결과 없음'
+    # 기본(GUI)은 콘솔이 숨겨져 있어 알림 창으로, bat 콘솔이면 읽을 수 있게 기다림(그냥 닫히면 왜 끝났는지 모름)
+    if ($gui) { try { [void][System.Windows.Forms.MessageBox]::Show($meMsg, 'PC방 실전 게임 테스트') } catch {} } elseif ($env:PCB_BAT) { if ((ShowConsole) -or -not $env:PCB_HIDE) { try { [void](Read-Host '엔터를 누르면 닫혀요') } catch {} } }
+    exit 0
+  }
+  Say ('측정 중 오류가 나 {0}에서 끝났어요 - 그때까지 잰 것으로 결과를 내요(오류 내용은 진단 기록에).' -f (DurTxt $Seconds)) Yellow
+  # 정리 단계로([멈추기]가 '기록은 저장되지 않아요'를 묻고도 결과를 내지 않게 - 정상으로 끝난 때와 같게 단추를 막음)
+  $script:stage = 'post'
+  if ($gui -and $script:pCancel) { try { $script:pCancel.Enabled = $false; $script:pCancel.Text = '정리 중'; $script:pBar.Style = [System.Windows.Forms.ProgressBarStyle]::Blocks } catch {} }
+  if ($gui) { SetProgress '측정 중 오류 - 그때까지 잰 것으로 결과를 정리하는 중...' 100 '' }
 }
 
 # 그래픽을 가장 많이 쓴 프로세스 = 게임(이름은 측정 중에 적어 둔 것 - 끝내기 전에 꺼진 게임도 찾음. 못 적었으면 지금 이름)
@@ -1683,6 +1902,36 @@ if (-not $gameIds.Count) {
     }
   } catch {}
 }
+# 맨 앞 창 감시(0.05초마다)로 본 게임 창이 아닌 때(위 게임 프로세스·UWP 게임 창 주인 기준): 측정 시작 기준 초 [a, b], 그동안 맨 앞이던 프로그램(seg)
+$fgW = $null; $fgIv = @()
+try { FgWStop; $fgW = FgWRead; if ($fgW -and $gameIds.Count) { $fgIv = @(FgIvOf $fgW $qpc0 $qpcF $Seconds $gameIds $uwp $PID) } } catch { $fgIv = @() }
+# 멈출 때까지 끝낸 때: 끝내려고 나온 마지막 몇 초는 위에서 잘랐지만, 마지막 게임 창 기록($tCut)과 측정 끝 사이(1초 안쪽)의 언제 나갔는지는 몰라
+#  그 사이에 끝난 프레임도 뺌(테두리 없는 창 게임은 나간 뒤에도 백그라운드 FPS 제한으로 계속 그려 1% 최저·끊김을 나쁘게 만듦). 나오자마자 끝내서
+#  잘라 낸 기록이 없어도(마지막 기록이 게임 창) 그 뒤 1초 안쪽은 끝내려고 나온 때라 뺌. 잘라야 했지만 남는 시간이 짧아 못 잘랐으면(측정 끝까지 2초 넘게 남음)
+#  안 뺌. 끝내려고 나간 때의 멈춤(end)도 이쪽. 끝내려고 나온 마지막 몇 초를 뺀 것과 같은 일이라 fps.exS(게임 창을 내려 둔 때로 뺀 시간)에는 안 넣음.
+#  사용률·온도는 1초 단위 평균이라 끝 1초가 섞여도 영향이 작아 그대로
+$tailLo = $(if ($null -ne $tCut -and $tCut -lt $Seconds -and $Seconds - $tCut -le 2) { [double]$tCut } else { $null })
+# 감시 구간 중 잠깐 앞에 온 것(br)·그중 다른 프로그램 창이 먼저 앞에 온 것(pop - 알림·팝업 창): 멈춤 판정·판정 문구에 씀(FgMark)
+try { FgMark $fgIv $tailLo ([double]$Seconds) } catch {}
+# 게임 창이 맨 앞에 없던 1초 기록 중 다른 프로그램 창이 잠깐 앞에 온(pop) 때 찍힌 것: 게임 창이 맨 앞에 없던 시간 판정(3초 이상 - '측정 중에는 게임만
+#  하세요')에서 뺌(점검하는 사람이 게임에서 나간 게 아님 - 그건 알림 창 판정). 감시는 0.05초마다·기록 시각은 0.1초 단위라 0.1초 넉넉히, 둘 다 시간 순
+$awayPopS = 0
+try {
+  $apIv = @($fgIv | Where-Object { $_.pop })
+  if ($awayS -and $apIv.Count) {
+    $apI = 0
+    foreach ($apS in @($tl | Where-Object { $_.fg -and $gameIds -notcontains $_.fg -and -not $uwp.ContainsKey($_.fg) })) {
+      $apT = [double]$apS.t
+      while ($apI -lt $apIv.Count -and [double]$apIv[$apI].b + 0.1 -lt $apT) { $apI++ }
+      if ($apI -lt $apIv.Count -and [double]$apIv[$apI].a - 0.1 -le $apT) { $awayPopS++ }
+    }
+  }
+} catch { $awayPopS = 0 }
+if ($fgW) {
+  Log ('맨 앞 창 감시(0.05초마다): 바뀐 순간 {0}번 · 게임 창이 아닌 때 {1}번{2}{3}' -f @($fgW.q).Count, $fgIv.Count, $(if ($fgW.err) { ' · 감시 오류: ' + $fgW.err } else { '' }), $(if ($fgW.full) { ' · 기록이 가득 차 {0:0.0}초 뒤로는 1초마다 기록으로만' -f [math]::Max(0.0, ([double]$fgW.e - $qpc0) / $qpcF) } else { '' }))
+  foreach ($iv in @($fgIv | Select-Object -First 40)) { Log ('  {0:0.00}~{1:0.00}초({2:0.00}초) {3}{4}' -f $iv.a, $iv.b, ($iv.b - $iv.a), (@($iv.seg | ForEach-Object { $_.n }) -join ' → '), $(if ($iv.pop) { ' · 잠깐 앞에 온 다른 프로그램: ' + $iv.k } elseif ($iv.pre) { ' · 측정 시작 때 앞에 있던 창(게임 창이 오기 전)' } else { '' })) }
+  if ($fgIv.Count -gt 40) { Log ('  나머지 {0}번은 생략' -f ($fgIv.Count - 40)) }
+} else { Log '맨 앞 창 감시: 못 함(1초마다 기록으로만 봄)' }
 # 게임 중 화면 모드: 게임 창이 맨 앞일 때 읽은 값 중 가장 많이 나온 것(맨 앞 창을 모르면 전부 중에서, 같은 횟수면 낮은 주사율).
 # 그 해상도에서 모니터가 지원하는 최고 주사율과 비교(못 찾으면 어느 해상도에서든 최고 - pc-check 와 같은 기준)
 $hzMaxRes = $null; $hzMaxAny = $null; $hzTop = $null; $hzDesk = $null; $deskW = $null; $deskH = $null
@@ -1773,10 +2022,12 @@ function BgName($o) { if ($o.label) { return ('{0}({1})' -f $o.name, $o.label) }
 #       멈춤에 대한 반응이라 원인으로 안 봄. 멈출 때까지: 게임 창이 맨 앞이던 마지막 기록 뒤에 시작한 멈춤은 끝내려고 나간 때),
 #  drv·iscsi·disk·whea·app·mem 같은 때(앞 2초~뒤 5초) 윈도우 이벤트, disk 저장 장치 응답 50ms 이상, mem 메모리 90% 이상, cpu CPU 95% 이상,
 #  vram 그래픽 메모리 95% 이상, net 게이트웨이 핑 손실(게이트웨이가 핑에 답할 때만).
-# 고르기: Alt+Tab 이 아닌 멈춤을 긴 순서로 9개 이상 먼저, 남는 자리에 Alt+Tab 멈춤을 긴 순서로(Alt+Tab 이 많아도 진짜 멈춤이 밀려나지 않게).
+# 고르기: Alt+Tab 이 아닌 멈춤을 긴 순서로 9개 이상 먼저, 남는 자리에 Alt+Tab 멈춤을 긴 순서로(Alt+Tab 이 많아도 진짜 멈춤이 밀려나지 않게 - 그중
+#  다른 프로그램 창이 잠깐 앞에 온 때를 먼저: 알릴 것이라).
 # $frzN: 전체 횟수, $frzAwN: 그중 Alt+Tab, $frzBigAway: 1초 넘는 멈춤이 모두 Alt+Tab 인지(1초 넘는 멈춤이 없으면 $null),
-# $frz1N·$frz1Ms: 1초 넘는 멈춤 중 Alt+Tab 이 아닌 것의 횟수·가장 긴 시간(판정 문구는 Alt+Tab 때를 빼고 셈)
-$frzList = @(); $frzN = 0; $frzAwN = 0; $frzBigAway = $null; $frz1N = $null; $frz1Ms = $null; $frzLog = @()
+# $frz1N·$frz1Ms: 1초 넘는 멈춤 중 Alt+Tab 이 아닌 것의 횟수·가장 긴 시간(판정 문구는 Alt+Tab 때를 빼고 셈),
+# $frz1Pop: 1초 넘는 멈춤 중 다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창) 때의 횟수(Alt+Tab 때에 들어감 - 판정이 '문제 아니에요' 대신 그 판정을 가리킴)
+$frzList = @(); $frzN = 0; $frzAwN = 0; $frzBigAway = $null; $frz1N = $null; $frz1Ms = $null; $frz1Pop = $null; $frzLog = @()
 $gwDead = [bool]($ping.gw -and ($ping.gw.loss -ge 100 -or $null -eq $ping.gw.avg))
 $frzWhyKo = @{ away = '게임 창이 뒤에 있었음(Alt+Tab)'; drv = '그래픽 드라이버 오류'; iscsi = '노하드 연결 오류'; disk = '저장 장치 느림·오류'; whea = '하드웨어 오류'; app = '프로그램 응답 없음'; mem = '메모리 부족'; cpu = 'CPU 꽉 참'; vram = 'VRAM 가득'; net = '게이트웨이 핑 손실' }
 function FrzLen($ms) { if ($ms -ge 1000) { return ('{0}초' -f (R1 ($ms / 1000))) }; return ('{0}ms' -f [int]$ms) }
@@ -1803,17 +2054,24 @@ try {
       $aw = [bool]($gameIds.Count -and ($fPre -eq $true -or $fIn1 -eq $true))
       $awEnd = (-not $aw -and $null -ne $tCut -and $inN -eq 0 -and $x1 -gt $tCut)
       if ($awEnd) { $aw = $true }
-      [void]$cand.Add(@{ b = $b; ms = $ms; t0 = $t0; aw = $aw; x0 = $x0; x1 = $x1; pre = $fPre; in1 = $fIn1; inN = $inN; inA = $inA; end = $awEnd })
+      # 맨 앞 창 감시: 1초마다 기록이 못 본 짧은 다른 창(알림·팝업 창이 포커스를 뺏음)이 멈추기 직전(0.5초)·시작할 때(0.25초 안) 있었으면 그 창 때문에
+      #  멈춘 것(전체 화면 게임은 맨 앞에서 밀리면 안 그림)으로 봄. 끝내려고 나간 때는 위 규칙대로. 그때 맨 앞이던 프로그램 이름은 남김
+      $fh = $(if ($fgIv.Count) { FgHit $fgIv $x0 } else { $null })
+      $awW = [bool](-not $aw -and $null -ne $fh)
+      if ($awW) { $aw = $true }
+      # pp: 다른 프로그램 창이 잠깐 앞에 온(FgMark 의 pop - 알림·팝업 창) 때의 멈춤(1초 기록이 봤든 못 봤든. 끝내려고 나간 때는 아님)
+      $pp = [bool](-not $awEnd -and $null -ne $fh -and $fh.iv.pop)
+      [void]$cand.Add(@{ b = $b; ms = $ms; t0 = $t0; aw = $aw; x0 = $x0; x1 = $x1; pre = $fPre; in1 = $fIn1; inN = $inN; inA = $inA; end = $awEnd; fw = $awW; pp = $pp; pk = $(if ($pp) { [string]$fh.iv.k } else { $null }); fg = $(if ($fh) { [string]$fh.n } else { $null }) })
     }
     $frzN = $cand.Count; $frzAwN = @($cand | Where-Object { $_.aw }).Count
     # 진단 기록: 멈춤마다 시각·길이와 Alt+Tab 으로 본 근거(멈추기 직전 1.5초 안의 마지막 기록·멈춘 동안 기록의 맨 앞 창과 그 첫 기록) - 60개까지
     foreach ($c in @($cand | Select-Object -First 60)) {
-      $frzLog += ('  멈춤 {0} {1} ({2:0.00}~{3:0.00}초) · 직전 기록 {4} · 멈춘 동안 기록 {5}개(다른 창 {6}개{7}) → {8}' -f (Mmss $c.t0), (FrzLen $c.ms), $c.x0, $c.x1, (FrzWin $c.pre), $c.inN, $c.inA, $(if ($c.inN) { ', 첫 기록 ' + (FrzWin $c.in1) } else { '' }), $(if ($c.end) { 'Alt+Tab(끝내려고 나간 때)' } elseif ($c.aw) { 'Alt+Tab' } else { '게임 멈춤' }))
+      $frzLog += ('  멈춤 {0} {1} ({2:0.00}~{3:0.00}초) · 직전 기록 {4} · 멈춘 동안 기록 {5}개(다른 창 {6}개{7}) → {8}{9}{10}' -f (Mmss $c.t0), (FrzLen $c.ms), $c.x0, $c.x1, (FrzWin $c.pre), $c.inN, $c.inA, $(if ($c.inN) { ', 첫 기록 ' + (FrzWin $c.in1) } else { '' }), $(if ($c.end) { 'Alt+Tab(끝내려고 나간 때)' } elseif ($c.fw) { 'Alt+Tab(맨 앞 창 감시 - 1초 기록은 못 봄)' } elseif ($c.aw) { 'Alt+Tab' } else { '게임 멈춤' }), $(if ($c.fg) { ' · 맨 앞: ' + $c.fg } else { '' }), $(if ($c.pp) { ' · 잠깐 앞에 온 다른 프로그램: ' + $c.pk } else { '' }))
     }
     if ($cand.Count -gt 60) { $frzLog += ('  멈춤 나머지 {0}개는 생략' -f ($cand.Count - 60)) }
     $big = @($cand | Where-Object { $_.ms -ge 1000 }); $bigOn = @($big | Where-Object { -not $_.aw })
-    if ($big.Count) { $frzBigAway = -not $bigOn.Count; $frz1N = $bigOn.Count; if ($bigOn.Count) { $mx = 0.0; foreach ($c in $bigOn) { if ($c.ms -gt $mx) { $mx = $c.ms } }; $frz1Ms = [int][math]::Round($mx) } }
-    $cA = @($cand | Where-Object { -not $_.aw } | Sort-Object { -$_.ms }, { $_.b }); $cY = @($cand | Where-Object { $_.aw } | Sort-Object { -$_.ms }, { $_.b })
+    if ($big.Count) { $frzBigAway = -not $bigOn.Count; $frz1N = $bigOn.Count; $frz1Pop = @($big | Where-Object { $_.pp }).Count; if ($bigOn.Count) { $mx = 0.0; foreach ($c in $bigOn) { if ($c.ms -gt $mx) { $mx = $c.ms } }; $frz1Ms = [int][math]::Round($mx) } }
+    $cA = @($cand | Where-Object { -not $_.aw } | Sort-Object { -$_.ms }, { $_.b }); $cY = @($cand | Where-Object { $_.aw } | Sort-Object { [int](-not $_.pp) }, { -$_.ms }, { $_.b })
     $kA = [math]::Min($cA.Count, [math]::Max(9, 12 - $cY.Count)); $kY = [math]::Min($cY.Count, 12 - $kA)
     $pickF = @(@($cA | Select-Object -First $kA) + @($cY | Select-Object -First $kY) | Sort-Object { $_.b })
     # 윈도우 이벤트를 종류별 초로(멈춤마다 앞뒤 몇 초만 찾아봄)
@@ -1840,7 +2098,12 @@ try {
       if ($cpuW -ge 95) { [void]$why.Add('cpu') }
       if ($vrW -and $gpu.vramTotal -and $vrW -ge $gpu.vramTotal * 0.95) { [void]$why.Add('vram') }
       if ($gwW -eq -1) { [void]$why.Add('net') }
-      $frzList += ,([ordered]@{ t = $t0; ms = [int][math]::Round($ms); cpu = $cpuW; mem = $memW; dlat = $dkW; gw = $gwW; temp = (R1 $tmW); why = [object[]]$why.ToArray() })
+      $fz1 = [ordered]@{ t = $t0; ms = [int][math]::Round($ms); cpu = $cpuW; mem = $memW; dlat = $dkW; gw = $gwW; temp = (R1 $tmW); why = [object[]]$why.ToArray() }
+      # fg: 그때 맨 앞이던 프로그램(맨 앞 창 감시로 본 것), pop: 다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창) 때의 멈춤이면 먼저 앞에 온 프로그램
+      #  (웹 앱은 그 줄을 흐리게 하지 않음 - Alt+Tab 처럼 '문제 아님'이 아니라서)
+      if ($c.fg) { $fz1.fg = [string]$c.fg }
+      if ($c.pp -and $c.pk) { $fz1.pop = [string]$c.pk }
+      $frzList += ,$fz1
     }
   }
 } catch {}
@@ -1852,7 +2115,7 @@ foreach ($l in $frzLog) { Log $l }
 #  FPS 를 낮춰(백그라운드 FPS 제한) 계속 그려서, 남겨 두면 평균·1% 최저가 낮게·끊긴 시간이 길게 나옴(성능 문제가 아님).
 #  뺄 것: Alt+Tab 으로 본 멈춤의 프레임 + 다른 창이 맨 앞이던 1초마다의 기록이 이어진 구간(언제 바꿨는지는 그 사이 어딘가라 앞뒤 게임 창
 #  기록까지 넓게)에 끝난 프레임. 게임 멈춤으로 본 프레임은 그 구간에 걸쳐도 남김. 남는 프레임이 30개·2초 아래면 전체 프레임 그대로.
-#  멈출 때까지 끝낸 때는 끝 구간도 뺌(아래 $tailLo).
+#  멈출 때까지 끝낸 때는 끝 구간도 뺌($tailLo - 맨 앞 창 감시 쪽에서 정함).
 #  멈춘 횟수·가장 긴 멈춤·시간별 그래프·표시 방식 비율은 전체 프레임으로(화면에 나간 FPS 는 새 평균 × 화면에 나간 비율).
 #  프레임 시간 중 그래픽·CPU 작업 비율은 남긴 프레임만으로(작업 시간 평균 ÷ 프레임 시간 평균 - 내려 둔 동안의 프레임은 긴 프레임이라 비율을 낮추거나
 #  백그라운드 FPS 제한의 대기가 CPU 작업으로 잡혀 CPU 쪽을 부풀림).
@@ -1871,12 +2134,31 @@ try {
     }
   }
 } catch { $awLo.Clear(); $awHi.Clear() }
-# 멈출 때까지 끝낸 때: 끝내려고 나온 마지막 몇 초는 위에서 잘랐지만, 마지막 게임 창 기록($tCut)과 측정 끝 사이(1초 안쪽)의 언제 나갔는지는 몰라
-#  그 사이에 끝난 프레임도 뺌(테두리 없는 창 게임은 나간 뒤에도 백그라운드 FPS 제한으로 계속 그려 1% 최저·끊김을 나쁘게 만듦). 나오자마자 끝내서
-#  잘라 낸 기록이 없어도(마지막 기록이 게임 창) 그 뒤 1초 안쪽은 끝내려고 나온 때라 뺌. 잘라야 했지만 남는 시간이 짧아 못 잘랐으면(측정 끝까지 2초 넘게 남음)
-#  안 뺌. 끝내려고 나간 때의 멈춤(end)도 이쪽. 끝내려고 나온 마지막 몇 초를 뺀 것과 같은 일이라 fps.exS(게임 창을 내려 둔 때로 뺀 시간)에는 안 넣음.
-#  사용률·온도는 1초 단위 평균이라 끝 1초가 섞여도 영향이 작아 그대로
-$tailLo = $(if ($null -ne $tCut -and $tCut -lt $Seconds -and $Seconds - $tCut -le 2) { [double]$tCut } else { $null })
+# 맨 앞 창 감시로만 찾은 다른 창(1초마다 기록이 못 본 짧은 것 - 알림·팝업 창이 포커스를 뺏은 때 등): 앞뒤로 조금 넓혀 FPS 계산에서 뺌(FwWin).
+#  사용률·온도는 1초 단위 평균이라 그대로
+$fwLo = New-Object System.Collections.Generic.List[double]; $fwHi = New-Object System.Collections.Generic.List[double]; $fwIv = @()
+try {
+  $fwIv = @(FwWin $fgIv @($awLo) @($awHi) $tailLo ([double]$Seconds))
+  foreach ($f in $fwIv) { $fwLo.Add([double]$f.lo); $fwHi.Add([double]$f.hi); Log ('맨 앞 창 감시로만 찾은 다른 창 {0:0.00}~{1:0.00}초 {2} → 뺄 구간 {3:0.00}~{4:0.00}초' -f $f.iv.a, $f.iv.b, $f.iv.n, $f.lo, $f.hi) }
+} catch { $fwLo.Clear(); $fwHi.Clear(); $fwIv = @() }
+# 결과: fgSw 감시로 본 게임 창이 아닌 때 수(감시를 못 했거나 게임을 못 찾았으면 null), fgBrief 그중 다른 프로그램 창이 잠깐 먼저 앞에 온 것(FgMark 의 pop -
+#  1초마다 기록이 봤든 못 봤든), fgApps 게임 창 대신 맨 앞에 온 프로그램(n 이름, c 횟수, s 초, b 잠깐 먼저 앞에 온 횟수 - 8개까지: b 가 있는 것을 먼저
+#  고르고(판정·웹 앱 알림에 써서 빠지면 안 됨) 남는 자리는 오래 앞이던 것, 차례는 초 긴 것부터·같으면 이름 순)
+#  pb: 1초 넘는 멈춤을 낸(그때 잠깐 앞에 온) 프로그램 - 웹 앱이 알림 창 판정 차례를 콘솔과 같게(멈춤 기록은 12개까지만 보내서 웹 앱이 다시 셀 수 없음)
+$popBig = @(); try { if ($cand) { $popBig = @($cand | Where-Object { $_.pp -and $_.ms -ge 1000 -and $_.pk } | ForEach-Object { [string]$_.pk } | Select-Object -Unique) } } catch {}
+$fgSw = $null; $fgBrief = $null; $fgApps = $null
+if ($fgW -and $gameIds.Count) {
+  $fgPop = @($fgIv | Where-Object { $_.pop })
+  $fgSw = $fgIv.Count; $fgBrief = $fgPop.Count
+  $agg = [ordered]@{}
+  foreach ($iv in $fgIv) { foreach ($s in @($iv.seg)) { $d = [double]$s.b - [double]$s.a; if ($d -le 0) { continue }; $k = [string]$s.n; if (-not $agg.Contains($k)) { $agg[$k] = @{ c = 0; s = 0.0; b = 0 } }; $agg[$k].c += 1; $agg[$k].s += $d } }
+  foreach ($iv in $fgPop) { $k = [string]$iv.k; if ($agg.Contains($k)) { $agg[$k].b += 1 } }
+  if ($agg.Count) {
+    $fgAll = @($agg.Keys | ForEach-Object { [pscustomobject]@{ n = [string]$_; c = $agg[$_].c; s = [double]$agg[$_].s; b = $agg[$_].b } })
+    $fgApps = [object[]]@($fgAll | Sort-Object @{ Expression = { [int]($_.b -gt 0) }; Descending = $true }, @{ Expression = { $_.s }; Descending = $true }, @{ Expression = { $_.n } } | Select-Object -First 8 |
+      Sort-Object @{ Expression = { $_.s }; Descending = $true }, @{ Expression = { $_.n } } | ForEach-Object { $o = [ordered]@{ n = $_.n; c = $_.c; s = (R1 $_.s); b = $_.b }; if ($_.b -gt 0 -and $popBig -contains [string]$_.n) { $o.pb = 1 }; $o })
+  }
+}
 # 뺀 통계 계산: 빠른 계산(C#)이 되면 C#, 안 되면 PowerShell(어느 쪽으로 했는지도 돌려줌 - 진단 기록에 남김)
 function ExStats($eG, $lo, $hi, $ex, $kp) {
   if ($pmCalc -eq 'cs') { try { return @{ s = [PcbPm]::StatsEx($eG.ft.ToArray(), $eG.ts.ToArray(), $tsAbs, $Seconds, $pmPre, $pmRel0, [double[]]@($lo), [double[]]@($hi), [double[]]@($ex), [double[]]@($kp), $eG.gbv.ToArray(), $eG.cbv.ToArray()); c = 'cs' } } catch {} }
@@ -1891,14 +2173,14 @@ try {
       $exEnd = @($cand | Where-Object { $_.end } | ForEach-Object { [double]$_.x1 })
       $kpAt = @($cand | Where-Object { -not $_.aw } | ForEach-Object { [double]$_.x1 })
     }
-    $exMid = [bool]($awLo.Count -or $exAt.Count); $exTail = [bool]($null -ne $tailLo -or $exEnd.Count)
+    $exMid = [bool]($awLo.Count -or $fwLo.Count -or $exAt.Count); $exTail = [bool]($null -ne $tailLo -or $exEnd.Count)
     if ($exMid -or $exTail) {
       $eG = $byApp[$pick]
       $tLo = @(); $tHi = @(); if ($null -ne $tailLo) { $tLo = @($tailLo); $tHi = @([double]$Seconds) }
       # 끝 구간만 뺀 통계(게임 창을 내려 둔 때로 뺀 시간을 셀 기준) → 다른 창 구간·Alt+Tab 멈춤까지 뺀 통계
       $stT = $pmSt; $cT = $pmCalc; $stG = $null; $cG = $null
       if ($exTail) { $r = ExStats $eG $tLo $tHi $exEnd $kpAt; $stT = $r.s; $cT = $r.c }
-      if ($exMid) { $r = ExStats $eG (@($awLo) + $tLo) (@($awHi) + $tHi) ($exAt + $exEnd) $kpAt; $stG = $r.s; $cG = $r.c }
+      if ($exMid) { $r = ExStats $eG (@($awLo) + @($fwLo) + $tLo) (@($awHi) + @($fwHi) + $tHi) ($exAt + $exEnd) $kpAt; $stG = $r.s; $cG = $r.c }
       $use = $null
       if ($exMid -and $stG.n -ge 30 -and $stG.tot -ge 2000) { $use = 'mid' }
       elseif ($exTail -and $stT.n -ge 30 -and $stT.tot -ge 2000) { $use = 'tail' }
@@ -1916,7 +2198,7 @@ try {
       $res = $(if ($use) { ' → 평균 {0}fps · 1% 최저 {1}fps · 끊긴 시간 {2}% ({3}) · 계산 {4}' -f $fps.avg, $fps.low1, $fps.stutterTimePct, $was, $cU } else { '' })
       if ($exTail) { Log ('끝내려고 게임에서 나온 때 뺀 FPS: 마지막 게임 창 기록 {0}초 뒤 · 끝내려고 나간 때 멈춤 {1}개 · 뺀 프레임 {2}개({3}초){4}' -f $tCut, $exEnd.Count, ($pmSt.n - $stT.n), (R1 ([math]::Max(0.0, ($pmSt.tot + $pmSt.gapMs) - ($stT.tot + $stT.gapMs)) / 1000)), $(if ($use -eq 'tail') { $res } else { '' })) }
       if ($exMid) {
-        if ($use -eq 'mid') { Log ('게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 {0}개 · Alt+Tab 멈춤 {1}개 · 뺀 프레임 {2}개({3}초){4}' -f $awLo.Count, $exAt.Count, ($stT.n - $stG.n), $fps.exS, $res) }
+        if ($use -eq 'mid') { Log ('게임 창을 내려 둔 때 뺀 FPS: 다른 창 구간 {0}개{5} · Alt+Tab 멈춤 {1}개 · 뺀 프레임 {2}개({3}초){4}' -f ($awLo.Count + $fwLo.Count), $exAt.Count, ($stT.n - $stG.n), $fps.exS, $res, $(if ($fwLo.Count) { '(맨 앞 창 감시로만 찾은 짧은 것 {0}개)' -f $fwLo.Count } else { '' })) }
         else { Log ('게임 창을 내려 둔 때 뺀 FPS: 남는 게임 프레임이 너무 적어(프레임 {0}개) {1} · 계산 {2}' -f $stG.n, $(if ($use) { '끝내려고 나온 때만 빼고 계산' } else { '전체 프레임으로 계산' }), $cG) }
       }
     }
@@ -2022,11 +2304,17 @@ if ($fps) {
   if ($fps.low1 -lt $fps.avg * 0.5) { [void]$verd.Add(('1% 최저 {0}fps가 평균의 절반 미만 - 순간 프레임 급락' -f $fps.low1)) }
   if ($fps.stutterTimePct -ge 2 -and $fps.stutterPerMin -lt 6) { [void]$verd.Add(('끊긴 프레임이 전체 시간의 {0}% - 짧지만 큰 멈춤, 저장 장치·백그라운드 프로그램 확인' -f $fps.stutterTimePct)) }
   if ($fps.freezeN -ge 1) {
-    # 1초 넘는 멈춤 중 Alt+Tab 이 아닌 것이 있으면 그것만 세고 가장 긴 시간도 그것으로(게임 창을 내려 둔 때는 몇 번 뺐는지 덧붙임)
-    if ($false -eq $frzBigAway -and $frz1N) { $fz = ('게임 화면이 1초 넘게 멈춘 적 {0}번(가장 길게 {1}초{2})' -f $frz1N, (R1 ($frz1Ms / 1000)), $(if ($fps.freezeN -gt $frz1N) { ', 게임 창을 내려 둔 때 {0}번은 뺌' -f ($fps.freezeN - $frz1N) } else { '' })) }
+    # 1초 넘는 멈춤 중 Alt+Tab 이 아닌 것이 있으면 그것만 세고 가장 긴 시간도 그것으로(게임 창을 내려 둔 때는 몇 번 뺐는지 덧붙임).
+    #  다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창) 때의 멈춤이 있으면 '게임 창이 뒤에 있던 때'로 묶고 '문제 아니에요' 대신 아래 다른 프로그램 창 판정을 가리킴
+    $bkW = $(if ($frz1Pop) { '게임 창이 뒤에 있던' } else { '게임 창을 내려 둔' })
+    if ($false -eq $frzBigAway -and $frz1N) { $fz = ('게임 화면이 1초 넘게 멈춘 적 {0}번(가장 길게 {1}초{2})' -f $frz1N, (R1 ($frz1Ms / 1000)), $(if ($fps.freezeN -gt $frz1N) { ', {1} 때 {0}번은 뺌' -f ($fps.freezeN - $frz1N), $bkW } else { '' })) }
     else { $fz = ('게임 화면이 1초 넘게 멈춘 적 {0}번(가장 길게 {1}초)' -f $fps.freezeN, (R1 ($fps.freezeMaxMs / 1000))) }
-    if ($true -eq $frzBigAway) { $fz += ' - 모두 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요' }
-    elseif ($null -eq $frzBigAway -and $null -ne $awayS -and $awayS -ge 3) { $fz += ' - 게임을 내려 둔(Alt+Tab) 시간일 수 있어요' }
+    if ($true -eq $frzBigAway) {
+      if ($frz1Pop -and $frz1Pop -ge $fps.freezeN) { $fz += ' - 다른 프로그램 창이 잠깐 게임 창 앞에 온 때예요(아래 판정 참고)' }
+      elseif ($frz1Pop) { $fz += (' - 모두 게임 창이 뒤에 있던 때예요(그중 {0}번은 다른 프로그램 창이 잠깐 게임 창 앞에 온 때 - 아래 판정 참고, 나머지는 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요)' -f $frz1Pop) }
+      else { $fz += ' - 모두 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요' }
+    }
+    elseif ($null -eq $frzBigAway -and $null -ne $awayS -and $awayS - $awayPopS -ge 3) { $fz += ' - 게임을 내려 둔(Alt+Tab) 시간일 수 있어요' }
     else { $fz += ' - 저장 장치·램 부족·그래픽 드라이버 오류(이벤트 뷰어의 디스플레이 드라이버 기록) 확인' }
     [void]$verd.Add($fz)
   }
@@ -2038,7 +2326,16 @@ if ($present) {
   if ($null -ne $present.droppedPct -and $present.droppedPct -ge 10 -and $fps -and $hz -and $fps.avg -lt $hz) { [void]$verd.Add(('화면에 못 나간 프레임 {0}% (FPS가 주사율보다 낮은데도) - 창 모드·수직 동기화·오버레이 프로그램 확인' -f $present.droppedPct)) }
 }
 $uW = $(if ($usageExK -contains 'pw') { '사용률·전력' } else { '사용률' })  # 게임 창이 맨 앞이던 때만으로 다시 낸 것(전력은 nvidia-smi 전력 값이 있고 줄이 남을 때만)
-if ($null -ne $awayS -and $awayS -ge 3) { [void]$verd.Add(('측정 중 {0}초 동안 게임 창이 맨 앞에 없었어요(Alt+Tab·다른 창) - {1}. 측정 중에는 게임만 하세요' -f $awayS, $(if ($fps -and $null -ne $fps.exS -and $null -ne $usageExS) { 'FPS·1% 최저·끊김·' + $uW + '은 그 시간을 빼고 계산했어요(그래프에는 그대로 나와요)' } elseif ($fps -and $null -ne $fps.exS) { 'FPS·1% 최저·끊김은 그 시간을 빼고 계산했지만 사용률·온도에는 섞였을 수 있어요' } elseif ($null -ne $usageExS) { $(if ($fps) { $uW + '은 그 시간을 빼고 계산했지만 FPS는 낮게 기록됐을 수 있어요' } else { $uW + '은 그 시간을 빼고 계산했어요' }) } else { '그동안 FPS·사용률이 낮게 기록됐을 수 있어요' }))) }
+# 게임 창이 맨 앞에 없던 시간: 다른 프로그램 창이 잠깐 앞에 온 때 찍힌 기록($awayPopS - 아래 알림 창 판정)은 빼고 3초 이상이면(문구의 초는 전체)
+if ($null -ne $awayS -and $awayS - $awayPopS -ge 3) { [void]$verd.Add(('측정 중 {0}초 동안 게임 창이 맨 앞에 없었어요(Alt+Tab·다른 창) - {1}. 측정 중에는 게임만 하세요' -f $awayS, $(if ($fps -and $null -ne $fps.exS -and $null -ne $usageExS) { 'FPS·1% 최저·끊김·' + $uW + '은 그 시간을 빼고 계산했어요(그래프에는 그대로 나와요)' } elseif ($fps -and $null -ne $fps.exS) { 'FPS·1% 최저·끊김은 그 시간을 빼고 계산했지만 사용률·온도에는 섞였을 수 있어요' } elseif ($null -ne $usageExS) { $(if ($fps) { $uW + '은 그 시간을 빼고 계산했지만 FPS는 낮게 기록됐을 수 있어요' } else { $uW + '은 그 시간을 빼고 계산했어요' }) } else { '그동안 FPS·사용률이 낮게 기록됐을 수 있어요' }))) }
+# 다른 프로그램 창이 잠깐 게임 창 앞에 온 때(FgMark 의 pop - 알림·팝업 창이 포커스를 뺏은 때, 1초마다 기록이 봤든 못 봤든): 먼저 앞에 온 프로그램별 횟수
+#  (1초 넘는 멈춤을 낸 프로그램 먼저, 그다음 많은 것부터, 같으면 오래 앞이던 것·이름 순으로 3개까지). 이 점검 프로그램 창·윈도우 셸은 안 셈.
+#  안티치트는 이름에 표시하고, 안티치트·PC방 관리 프로그램(이름으로 다 알 수 없음)은 빼지 말고 알림 설정만 보라고 덧붙임(함께 돈 프로그램 판정과 같게)
+$fgPopA = @(@($fgApps) | Where-Object { $null -ne $_ -and $_.b -gt 0 } | Sort-Object @{ Expression = { [int]($popBig -contains [string]$_.n) }; Descending = $true }, @{ Expression = { [int]$_.b }; Descending = $true }, @{ Expression = { [double]$_.s }; Descending = $true }, @{ Expression = { [string]$_.n } })
+if ($fgPopA.Count) {
+  $fwNm = @($fgPopA | Select-Object -First 3 | ForEach-Object { '{0}{1} {2}번' -f $_.n, $(if (([string]$_.n -replace '\.(des|aes|xem)$', '') -match $bgAcRx) { '(안티치트)' } else { '' }), $_.b }) -join ', '
+  [void]$verd.Add(('측정 중 다른 프로그램 창이 잠깐 게임 창 앞에 왔어요({0}) - 알림·팝업 창이 게임 창을 가리면 끊기거나 전체 화면이 풀려요{1}. 직접 바꾼 게 아니면 그 프로그램의 알림을 끄거나 시작 프로그램에서 빼세요(안티치트·PC방 관리 프로그램은 빼지 말고 알림 설정만 확인)' -f $fwNm, $(if ($fps -and $null -ne $fps.exS) { '(FPS·1% 최저·끊김은 그 때를 빼고 계산했어요)' } else { '' })))
+}
 if ($latency -and $latency.med -ge 50) { [void]$verd.Add(('입력 지연(마우스·키보드→화면) 중간 {0}ms - 게임 옵션의 저지연 모드(엔비디아 리플렉스 등)·전체 화면·수직 동기화 끄기 확인' -f $latency.med)) }
 if ($gpu.tempMax -ge 85) { [void]$verd.Add(('그래픽카드 최고 {0}°C - 먼지 청소·팬 확인' -f $gpu.tempMax)) }
 if ($gpu.clockStart -and $gpu.clockEnd -and $gpu.clockEnd -lt $gpu.clockStart * 0.9 -and $gpu.tempMax -ge 80) { [void]$verd.Add(('그래픽 클럭이 {0}→{1}MHz로 떨어짐 - 발열로 성능 저하(스로틀링) 의심' -f $gpu.clockStart, $gpu.clockEnd)) }
@@ -2125,7 +2422,7 @@ function TlDown($a, $how) {
 }
 $result = [ordered]@{
   v = 1; kind = 'game'; seat = $seatVal; computer = $computer; time = $stamp.ToString('yyyy-MM-dd HH:mm'); durationS = $Seconds
-  app = $(if ($pmApp) { $pmApp } else { $gameExe }); admin = $isAdmin; pmUsed = [bool]$pmProc; pmNote = $pmNote; awayS = $awayS; pmMode = $(if ($pmProc) { if ($pmStdout) { 'live' } else { 'file' } } else { $null }); pmCalc = $pmCalc
+  app = $(if ($pmApp) { $pmApp } else { $gameExe }); admin = $isAdmin; pmUsed = [bool]$pmProc; pmNote = $pmNote; awayS = $awayS; fgSw = $fgSw; fgBrief = $fgBrief; fgApps = $fgApps; pmMode = $(if ($pmProc) { if ($pmStdout) { 'live' } else { 'file' } } else { $null }); pmCalc = $pmCalc
   cpuName = $cpuName; gpuName = $gpuName; ramGB = $ramGB; hz = $hz; resW = $resW; resH = $resH; hzMax = $hzTop; hzMaxAny = $hzMaxAny; hzDesk = $hzDesk; deskW = $deskW; deskH = $deskH
   bg = [object[]]$bgList; bgCpu = $bgCpu
   fps = $fps; gpuBusyPct = $gpuBusyRatio; cpuBusyPct = $cpuBusyRatio; present = $present; latency = $latency; bottleneck = $bottle
@@ -2139,25 +2436,34 @@ if ($tlStep -gt 1) { $result.tlStep = $tlStep }
 if ($untilStop) { $result.until = $true; if ($trimS) { $result.trimS = $trimS } }
 # usageExS: CPU·그래픽 사용률·온도·전력 평균을 게임 창이 맨 앞이던 때만으로 계산했을 때 뺀 1초마다 기록 수, usageExK: 그렇게 다시 낸 것(사용률 계산 참고)
 if ($null -ne $usageExS) { $result.usageExS = $usageExS; $result.usageExK = [object[]]$usageExK }
+# awayPopS: 게임 창이 맨 앞에 없던 1초 기록 중 다른 프로그램 창이 잠깐 앞에 온 때 찍힌 것(있을 때만 - 웹 앱도 그만큼 빼고 '측정 중 다른 창'을 봄)
+if ($awayPopS) { $result.awayPopS = $awayPopS }
 # disk: 저장 장치 응답(ms, 가장 느린 디스크) 평균·최고, tl.disk: 1초마다(묶으면 그 구간 최고). frz: 멈춤 기록(FPS 를 쟀을 때만, 없으면 빈 목록),
-# frzN: 0.2초 넘게 멈춘 횟수 전체, frzAwN: 그중 게임 창을 내려서 멈춘 것, frz1N·frz1Ms: 1초 넘게 멈춘 것 중 Alt+Tab 이 아닌 것의 횟수·가장 긴 ms(1초 넘는 멈춤이 있을 때).
+# frzN: 0.2초 넘게 멈춘 횟수 전체, frzAwN: 그중 게임 창을 내려서 멈춘 것, frz1N·frz1Ms: 1초 넘게 멈춘 것 중 Alt+Tab 이 아닌 것의 횟수·가장 긴 ms(1초 넘는 멈춤이 있을 때),
+# frz1Pop: 1초 넘게 멈춘 것 중 다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창 - Alt+Tab 때에 들어감) 때의 횟수(있을 때만).
 # ev: 측정 중 윈도우 이벤트(못 읽었으면 없음), evN: 종류별 횟수, evErr: 이벤트 로그를 못 읽었거나 일부만 읽음
 if (@($dlatA | Where-Object { $null -ne $_ }).Count) { $result.disk = [ordered]@{ latAvg = (Avg $dlatA); latMax = (Mx $dlatA) } }
 $result.tl.disk = [object[]](TlDown $dlatA 'max')
-if ($fps) { $result.frz = [object[]]$frzList; $result.frzN = $frzN; if ($frzAwN) { $result.frzAwN = $frzAwN }; if ($null -ne $frz1N) { $result.frz1N = $frz1N; if ($frz1Ms) { $result.frz1Ms = $frz1Ms } } }
+if ($fps) { $result.frz = [object[]]$frzList; $result.frzN = $frzN; if ($frzAwN) { $result.frzAwN = $frzAwN }; if ($null -ne $frz1N) { $result.frz1N = $frz1N; if ($frz1Ms) { $result.frz1Ms = $frz1Ms }; if ($frz1Pop) { $result.frz1Pop = $frz1Pop } } }
 if ($null -ne $evList) { $result.ev = [object[]]$evList; if ($evN.Count) { $result.evN = $evN } }
 if ($evErr) { $result.evErr = $true }
+if ($script:measErr) { $result.mErr = $true }  # 측정 중 오류로 일찍 끝남(웹 앱이 측정 시간 옆에 표시)
 
 $script:capture = $true
 Say ''
 Say '==============================================' Cyan
 Say ('  게임: {0}' -f $(if ($result.app) { $result.app } else { '못 찾음(그래픽 사용량·FPS 측정 도구로 게임을 찾지 못함)' }))
-if ($untilStop) { Say ('  측정 시간: {0} (멈출 때까지{1})' -f (DurTxt $Seconds), $(if ($script:finishWhy -eq 'cap') { ', 최대 시간이 지나 끝남' } elseif ($script:finishWhy -eq 'disk') { ', 임시 폴더 공간을 아끼려고 끝남' } else { '' })) }
+# 측정 시간: 멈출 때까지·측정 중 오류로 일찍 끝난 때(결과 창에도 보이게 요약 안에)
+if ($untilStop -or $script:measErr) {
+  $dW = @(); if ($untilStop) { $dW += '멈출 때까지' }
+  if ($script:measErr) { $dW += '측정 중 오류로 일찍 끝남 - 그때까지 잰 것으로 냈어요' } elseif ($script:finishWhy -eq 'cap') { $dW += '최대 시간이 지나 끝남' } elseif ($script:finishWhy -eq 'disk') { $dW += '임시 폴더 공간을 아끼려고 끝남' }
+  if ($script:measErr) { Say ('  측정 시간: {0} ({1})' -f (DurTxt $Seconds), ($dW -join ', ')) Yellow } else { Say ('  측정 시간: {0} ({1})' -f (DurTxt $Seconds), ($dW -join ', ')) }
+}
 if ($fps) {
   Say ('  평균 {0}fps · 1% 최저 {1}fps · 0.1% 최저 {2}fps' -f $fps.avg, $fps.low1, $fps.low01) Green
   Say ('  프레임 시간 중간 {0}ms · 상위 1% {1}ms · 최대 {2}ms · 끊김 {3}회 (끊긴 시간 {4}%)' -f $fps.p50ms, $fps.p99ms, $fps.maxms, $fps.stutters, $fps.stutterTimePct)
   Say ('  프레임 고르기: 부드러움(앞 프레임과 2ms 미만 차이) {0}% · 덜컥거림(8ms 이상) {1}% · 60fps 아래로 떨어진 시간 {2}%' -f $fps.smoothPct, $fps.roughPct, $fps.below60Pct)
-  if ($fps.exS -gt 0) { Say ('  게임 창을 내려 둔(Alt+Tab) 때를 앞뒤로 넉넉히 잡아 {0}초는 FPS·1% 최저·끊김 계산에서 뺐어요(멈춘 횟수·그래프는 그대로)' -f $fps.exS) }
+  if ($fps.exS -gt 0) { Say ('  {1} 때를 앞뒤로 넉넉히 잡아 {0}초는 FPS·1% 최저·끊김 계산에서 뺐어요(멈춘 횟수·그래프는 그대로)' -f $fps.exS, $(if ($fgBrief) { '게임 창이 뒤에 있던(Alt+Tab·다른 프로그램 창)' } else { '게임 창을 내려 둔(Alt+Tab)' })) }
   if ($fps.freezeN) { $px = ''; if ($fps.pauseS -gt 0) { $px = (' (5초 넘게 멈춘 {0}초는 FPS 계산에서 뺌)' -f $fps.pauseS) }; Say ('  화면 멈춤(1초 이상) {0}번 · 가장 길게 {1}초{2}' -f $fps.freezeN, (R1 ($fps.freezeMaxMs / 1000)), $px) Yellow }
   if ($present) {
     $vs = '알 수 없음'; if ($null -ne $present.vsync) { $vs = $(if ($present.vsync) { '켜짐' } else { '꺼짐' }) }
@@ -2169,14 +2475,19 @@ if ($fps) {
 } else { if ($pmNote) { Say ('  FPS: 측정 안 됨 - {0}' -f $pmNote) Yellow } else { Say '  FPS: 측정 안 됨' Yellow } }
 if ($frzList.Count) {
   # 멈춤 기록: 긴 것 5개를 시간순으로(전체는 웹 앱 실전 테스트 탭에)
-  Say ('  멈춤 기록 - 0.2초 넘게 멈춘 때 {0}번{1}{2}:' -f $frzN, $(if ($frzAwN) { ' (게임 창을 내려 둔 때 {0}번 포함)' -f $frzAwN } else { '' }), $(if ($frzN -gt 5) { $(if ($frzAwN) { ' - 긴 것 5개(Alt+Tab 때는 뒤로)' } else { ' (긴 것 5개)' }) } else { '' }))
-  foreach ($z in @($frzList | Sort-Object { [int](@($_.why) -contains 'away') }, { -$_.ms } | Select-Object -First 5 | Sort-Object { $_.t })) {
+  Say ('  멈춤 기록 - 0.2초 넘게 멈춘 때 {0}번{1}{2}:' -f $frzN, $(if ($frzAwN) { ' ({1} 때 {0}번 포함)' -f $frzAwN, $(if ($fgBrief) { '게임 창이 뒤에 있던' } else { '게임 창을 내려 둔' }) } else { '' }), $(if ($frzN -gt 5) { $(if ($frzAwN) { ' - 긴 것 5개(Alt+Tab 때는 뒤로)' } else { ' (긴 것 5개)' }) } else { '' }))
+  foreach ($z in @($frzList | Sort-Object { [int]((@($_.why) -contains 'away') -and -not $_.pop) }, { -$_.ms } | Select-Object -First 5 | Sort-Object { $_.t })) {
     $st2 = @(); if ($null -ne $z.cpu) { $st2 += ('CPU {0}%' -f $z.cpu) }; if ($null -ne $z.mem) { $st2 += ('메모리 {0}%' -f $z.mem) }; if ($null -ne $z.dlat) { $st2 += ('저장 장치 {0}ms' -f $z.dlat) }; if ($z.gw -eq -1) { $st2 += '핑 손실' }
-    $wt = @(@($z.why) | ForEach-Object { $frzWhyKo[[string]$_] } | Where-Object { $_ })
+    $wt = @(@($z.why) | ForEach-Object { if ($_ -eq 'away' -and $z.pop) { '다른 프로그램 창이 잠깐 앞에 옴(맨 앞: {0})' -f $(if ($z.fg) { $z.fg } else { $z.pop }) } elseif ($_ -eq 'away' -and $z.fg) { '게임 창이 뒤에 있었음(맨 앞: {0})' -f $z.fg } else { $frzWhyKo[[string]$_] } } | Where-Object { $_ })
     Say ('    {0} {1} 멈춤 - {2}{3}' -f (Mmss $z.t), (FrzLen $z.ms), $(if ($wt.Count) { $wt -join ', ' } else { '겹친 원인 못 찾음' }), $(if ($st2.Count) { ' (' + ($st2 -join ' · ') + ')' } else { '' }))
   }
 }
 if ($awayS) { Say ('  게임 창이 맨 앞에 없던 시간: {0}초 / {1}초' -f $awayS, $Seconds) }
+if ($fgApps) {
+  # 윈도우 셸은 쉬운 이름을, 안티치트는 표시를 붙임. 모두 몇 번은 게임 창이 뒤로 간 횟수(한 번에 여러 프로그램이 차례로 앞에 올 수 있어 합과 다름)
+  $fgShKo = @{ explorer = '바탕 화면·작업 표시줄'; StartMenuExperienceHost = '시작 메뉴'; SearchHost = '윈도우 검색'; SearchApp = '윈도우 검색'; SearchUI = '윈도우 검색'; ShellExperienceHost = '윈도우 알림 센터'; TextInputHost = '입력기·터치 키보드'; LockApp = '잠금 화면' }
+  Say ('  게임 창 대신 맨 앞에 온 프로그램(0.05초마다 확인 · 게임 창이 아닌 때 모두 {1}번): {0}' -f (@($fgApps | Select-Object -First 4 | ForEach-Object { $fn = [string]$_.n; '{0} {1}번 {2}초' -f $(if ($fgShKo.ContainsKey($fn)) { '{0}({1})' -f $fn, $fgShKo[$fn] } elseif (($fn -replace '\.(des|aes|xem)$', '') -match $bgAcRx) { $fn + '(안티치트)' } else { $fn }), $_.c, $_.s }) -join ' · '), $fgSw)
+}
 if ($trimS) { Say ('  끝내려고 게임에서 나온 마지막 {0}초는 빼고 계산했어요' -f $trimS) }
 if ($clkStart) { Say ('  CPU 실제 클럭: 처음 {0}MHz → 끝 {1}MHz' -f $clkStart, $clkEnd) }
 Say ('  CPU 평균 {0}% (가장 바쁜 코어 평균 {1}%) · 그래픽 평균 {2}% · 메모리 최고 {3}%{4}' -f $result.cpu.avg, $result.cpu.coreAvg, $gpu.utilAvg, $result.mem.max, $(if ($null -ne $usageExS) { ' (평균은 게임 창이 맨 앞이던 때만)' } else { '' }))

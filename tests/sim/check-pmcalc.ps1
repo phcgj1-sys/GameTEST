@@ -16,7 +16,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $
 $asg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$pmSrc' }, $true)
 Add-Type -TypeDefinition $asg.Right.Expression.Value -IgnoreWarnings
 $gui = $false
-foreach ($fn in @('R1', 'Avg', 'NewAgg', 'PmReadPs', 'PmCorePs', 'PmStatsPs', 'FpsOf', 'ClkEnds', 'Log', 'LogV')) {
+foreach ($fn in @('R1', 'Avg', 'NewAgg', 'PmReadPs', 'PmCorePs', 'PmStatsPs', 'FpsOf', 'ClkEnds', 'Log', 'LogV', 'FgIvOf', 'FgHit', 'FwWin', 'FgMark')) {
   $d = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true)
   if (-not $d) { throw ('function not found: ' + $fn) }
   . ([scriptblock]::Create($d.Extent.Text))
@@ -333,16 +333,198 @@ $uF = UsageCase 40 (10..15) 40 $false $false $true
 Expect ($uF.k -eq 'gu,tmp,gclk,rsn,cclk' -and $null -eq $uF.pw) ('전력 값이 없으면 pw 없음 (다시 낸 것 {0}, 전력 {1})' -f $uF.k, $uF.pw)
 # 콘솔의 다른 창 판정 문구(프로그램 줄을 그대로 꺼내 돌림): 전력은 다시 냈을 때만 '사용률·전력'
 $uwAsg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$uW' }, $true)
-$awIf = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$null -ne $awayS -and $awayS -ge 3' }, $true)
-function AwayV([string]$k, [bool]$withFps) {
+$awIf = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$null -ne $awayS -and $awayS - $awayPopS -ge 3' }, $true)
+function AwayV([string]$k, [bool]$withFps, [int]$popS = 0) {
   $usageExK = New-Object System.Collections.Generic.List[string]; foreach ($x in @($k -split ',' | Where-Object { $_ })) { $usageExK.Add($x) }
-  $usageExS = 8; $awayS = 6; $fps = $(if ($withFps) { @{ exS = 2.0 } } else { $null }); $verd = New-Object System.Collections.ArrayList
+  $usageExS = 8; $awayS = 6; $awayPopS = $popS; $fps = $(if ($withFps) { @{ exS = 2.0 } } else { $null }); $verd = New-Object System.Collections.ArrayList
   . ([scriptblock]::Create($uwAsg.Extent.Text)); . ([scriptblock]::Create($awIf.Extent.Text))
   return (@($verd) -join ' / ')
 }
 $vA = $(if ($uwAsg -and $awIf) { AwayV $uA.k $true } else { '' }); $vB = $(if ($uwAsg -and $awIf) { AwayV $uB.k $true } else { '' })
 $vF = $(if ($uwAsg -and $awIf) { AwayV $uF.k $false } else { '' })
 Expect ($vA -match '- FPS·1% 최저·끊김·사용률·전력은 그 시간을 빼고 계산했어요' -and $vB -match '- FPS·1% 최저·끊김·사용률은 그 시간을 빼고 계산했어요' -and $vF -match '- 사용률은 그 시간을 빼고 계산했어요\. ') ('콘솔 다른 창 판정: 다시 낸 것만(NVIDIA 사용률·전력, NVIDIA 아님 사용률, 전력 값 없음·FPS 없음 사용률) ({0} | {1} | {2})' -f $vA, $vB, $vF)
+# 다른 프로그램 창이 잠깐 앞에 온(알림 창) 때 찍힌 1초 기록($awayPopS)은 빼고 3초 이상일 때만(문구의 초는 전체 - 6초 중 4초가 알림 창 때면 판정 없음, 3초면 있음)
+$vP = $(if ($uwAsg -and $awIf) { AwayV $uA.k $true 4 } else { 'x' }); $vP3 = $(if ($uwAsg -and $awIf) { AwayV $uA.k $true 3 } else { '' })
+Expect ($vP -eq '' -and $vP3 -match '^측정 중 6초 동안 게임 창이 맨 앞에 없었어요') ('다른 창 판정은 알림 창 때 기록을 빼고 3초 이상 (4초 뺌 → {0} | 3초 뺌 → {1})' -f $vP, $vP3)
+
+# 맨 앞 창 감시(0.05초마다 바뀐 순간) → 게임 창이 아닌 구간(FgIvOf)·멈춤과 겹친 구간(FgHit)·1초 기록이 못 본 짧은 구간의 뺄 구간(FwWin).
+#  시각은 측정 시작 = 1000, 1초 = 100(Stopwatch 값 대신). 게임 4242, UWP 게임 창 주인 777, 이 점검 프로그램 99, 측정 20초
+function FwEv($xs) {
+  $q = New-Object 'System.Collections.Generic.List[long]'; $p = New-Object 'System.Collections.Generic.List[int]'; $n = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($x in $xs) { $q.Add([long][math]::Round(1000 + $x[0] * 100)); $p.Add([int]$x[1]); $n.Add([string]$x[2]) }
+  return @{ q = $q.ToArray(); p = $p.ToArray(); n = $n.ToArray(); err = $null }
+}
+function FwR($v) { return (D ([math]::Round([double]$v, 2))) }
+function IvS($ivs) { return ((@($ivs) | ForEach-Object { '{0}~{1} {2} [{3}]' -f (FwR $_.a), (FwR $_.b), $_.n, ((@($_.seg) | ForEach-Object { '{0}@{1}~{2}' -f $_.n, (FwR $_.a), (FwR $_.b) }) -join ',') }) -join ' / ') }
+# 측정 전에 끝난 다른 창(버림)·측정 시작에 걸친 다른 창(0초부터)·맨 앞 창 없음(0 - 앞 상태를 이어 감)·한 구간에 프로그램 둘(먼저 앞에 온 것이 이름 -
+#  더 오래 앞이던 것이 아님)·UWP 게임 창 주인(게임)·이 점검 프로그램 창·이름 모름·같은 프로세스 되풀이(무시)·꼭 3초 앞이던 다른 창·작업 전환(explorer)을
+#  거쳐 간 다른 프로그램(그 프로그램이 이름)·바탕 화면만(explorer - 먼저 온 프로그램 없음, 이름은 그것)·측정 끝까지 이어진 다른 창(측정 끝에서 자름)
+$fwE = FwEv @(@(-3, 500, 'KakaoTalk'), @(-2, 4242, 'TslGame'), @(-0.5, 500, 'KakaoTalk'), @(0.5, 4242, 'TslGame'), @(2.0, 0, ''), @(2.1, 4242, 'TslGame'),
+  @(3.0, 500, 'KakaoTalk'), @(3.2, 0, ''), @(3.4, 501, 'Discord'), @(4.4, 4242, 'TslGame'), @(6.0, 777, 'ApplicationFrameHost'), @(7.0, 99, 'pwsh'), @(7.3, 4242, 'TslGame'),
+  @(8.0, 600, ''), @(8.5, 600, ''), @(9.0, 4242, 'TslGame'), @(10.0, 502, 'chrome'), @(13.0, 4242, 'TslGame'), @(15.0, 503, 'explorer'), @(15.2, 501, 'Discord'), @(15.5, 4242, 'TslGame'),
+  @(16.0, 503, 'explorer'), @(16.4, 4242, 'TslGame'), @(19.5, 500, 'KakaoTalk'), @(25.0, 4242, 'TslGame'))
+$fwIvT = @(FgIvOf $fwE 1000 100.0 20 @(4242) @{ 777 = 1 } 99)
+$fwS = IvS $fwIvT
+Expect ($fwS -eq '0~0.5 KakaoTalk [KakaoTalk@0~0.5] / 3~4.4 KakaoTalk [KakaoTalk@3~3.4,Discord@3.4~4.4] / 7~7.3 점검 프로그램 창 [점검 프로그램 창@7~7.3] / 8~9 알 수 없음 [알 수 없음@8~9] / 10~13 chrome [chrome@10~13] / 15~15.5 Discord [explorer@15~15.2,Discord@15.2~15.5] / 16~16.4 explorer [explorer@16~16.4] / 19.5~20 KakaoTalk [KakaoTalk@19.5~20]') ('맨 앞 창 감시 → 게임 창이 아닌 구간 (실제 {0})' -f $fwS)
+# 감시가 측정보다 일찍 끝나면(스레드 오류 등 - e) 이어지던 구간은 그때 닫음. e 가 없거나(0) 측정 끝 뒤면 측정 끝에서
+$fwX = FwEv @(@(1.0, 4242, 'TslGame'), @(3.0, 500, 'KakaoTalk'), @(3.5, 501, 'Discord'))
+$fwX.e = [long]1650; $eA = IvS @(FgIvOf $fwX 1000 100.0 20 @(4242) $null 99)
+$fwX.e = [long]0; $eB = IvS @(FgIvOf $fwX 1000 100.0 20 @(4242) $null 99)
+$fwX.e = [long]3500; $eC = IvS @(FgIvOf $fwX 1000 100.0 20 @(4242) $null 99)
+Expect ($eA -eq '3~6.5 KakaoTalk [KakaoTalk@3~3.5,Discord@3.5~6.5]' -and $eB -eq '3~20 KakaoTalk [KakaoTalk@3~3.5,Discord@3.5~20]' -and $eC -eq $eB) ('감시가 끝난 때에서 닫음 (실제 {0} | e 없음 {1} | 측정 끝 뒤 {2})' -f $eA, $eB, $eC)
+Expect (@(FgIvOf $null 1000 100.0 20 @(4242) $null 99).Count -eq 0 -and @(FgIvOf (FwEv @(, @(1.0, 4242, 'TslGame'))) 1000 100.0 20 @(4242) $null 99).Count -eq 0) '감시 기록 없음·게임 창만: 구간 없음'
+# 멈춤(x0 초에 시작)과 겹친 구간: 시작하고 0.25초 안에 다른 창이 왔거나 멈추기 0.5초 전까지 다른 창이었으면 그 구간, 이름은 멈춘 때(없으면 그 뒤 처음) 맨 앞이던
+#  것부터 윈도우 셸이 아닌 첫 것(15.1초 - explorer 를 거쳐 온 Discord, 16.2초 - 바탕 화면만이면 이름 없음)
+$fwH = @(@(3.1, 'KakaoTalk'), @(3.5, 'Discord'), @(2.8, 'KakaoTalk'), @(2.7, $null), @(4.85, 'Discord'), @(4.95, $null), @(6.9, '점검 프로그램 창'), @(9.9, 'chrome'), @(15.1, 'Discord'), @(15.3, 'Discord'), @(16.2, ''), @(19.9, 'KakaoTalk')) | ForEach-Object {
+  $h = FgHit $fwIvT ([double]$_[0]); $got = $(if ($h) { [string]$h.n } else { $null })
+  if ($got -ne $_[1]) { '{0}초 → {1}(기대 {2})' -f $_[0], (D $got), (D $_[1]) }
+}
+Expect (-not @($fwH).Count -and $null -eq (FgHit @() 3.0)) ('멈춤과 겹친 감시 구간·그때 맨 앞 프로그램 (틀린 것: {0})' -f (@($fwH) -join ', '))
+# 1초 기록의 다른 창 구간(6.5~8.2초)과 겹친 것은 빼고, 남은 것은 앞 0.1초·뒤 0.5초 넓힘(0초·측정 끝에서 자름). 끝내려고 나간 끝 구간이 있으면 끝까지 이어진 것도 뺌
+$fwW1 = (@(FwWin $fwIvT @(6.5) @(8.2) $null 20.0) | ForEach-Object { '{0}~{1} {2}' -f (FwR $_.lo), (FwR $_.hi), $_.iv.n }) -join ' / '
+$fwW2 = (@(FwWin $fwIvT @(6.5) @(8.2) 19.0 20.0) | ForEach-Object { '{0}~{1} {2}' -f (FwR $_.lo), (FwR $_.hi), $_.iv.n }) -join ' / '
+$fwW3 = @(FwWin $fwIvT @() @() $null 20.0).Count
+Expect ($fwW1 -eq '0~1 KakaoTalk / 2.9~4.9 KakaoTalk / 9.9~13.5 chrome / 14.9~16 Discord / 15.9~16.9 explorer / 19.4~20 KakaoTalk' -and $fwW2 -eq '0~1 KakaoTalk / 2.9~4.9 KakaoTalk / 9.9~13.5 chrome / 14.9~16 Discord / 15.9~16.9 explorer' -and $fwW3 -eq 8) ('감시로만 찾은 짧은 다른 창의 뺄 구간 (실제 {0} | 끝 구간 있으면 {1} | 1초 기록 구간 없으면 {2}개)' -f $fwW1, $fwW2, $fwW3)
+# 잠깐 앞에 온 것(-: 3초 아래, 1초 기록이 봤든 못 봤든)·그중 다른 프로그램이 먼저 앞에 온 것(*: 이 점검 프로그램 창·explorer 만 있던 것은 아님).
+#  꼭 3초는 잠깐이 아님, 끝내려고 나간 끝 구간(19초부터 끝까지)도 아님, 빈 목록·없음은 그냥 넘어감
+function FmS($ivs) { return ((@($ivs) | ForEach-Object { '{0}{1}' -f $_.n, $(if ($_.pop) { '*' } elseif ($_.br) { '-' } else { '' }) }) -join ' / ') }
+FgMark $fwIvT $null 20.0; $fmS1 = FmS $fwIvT
+FgMark $fwIvT 19.0 20.0; $fmS2 = FmS $fwIvT
+$fmE = $true; try { FgMark @() $null 20.0; FgMark $null $null 20.0 } catch { $fmE = $false }
+Expect ($fmS1 -eq 'KakaoTalk* / KakaoTalk* / 점검 프로그램 창- / 알 수 없음* / chrome / Discord* / explorer- / KakaoTalk*' -and $fmS2 -eq 'KakaoTalk* / KakaoTalk* / 점검 프로그램 창- / 알 수 없음* / chrome / Discord* / explorer- / KakaoTalk' -and $fmE) ('잠깐 앞에 온 것·다른 프로그램이 먼저 앞에 온 것 (실제 {0} | 끝 구간 있으면 {1} | 빈 목록 {2})' -f $fmS1, $fmS2, $fmE)
+
+# 멈춤과 겹친 구간이 여럿이면 x0 에 가장 가까운 것(품은 것, 없으면 가까운 것 - 같으면 x0 뒤에 시작한 것: 포커스를 뺏겨 멈춤), 이름은 윈도우 셸(작업 전환·
+#  바탕 화면·시작 메뉴)을 건너뛴 첫 프로그램(셸만 있던 구간은 이름 없음 - 멈춤 기록에는 Alt+Tab 으로 나옴)
+$fhE = FwEv @(@(-1, 4242, 'TslGame'), @(1.9, 503, 'explorer'), @(2.3, 502, 'chrome'), @(3.0, 4242, 'TslGame'), @(5.6, 504, 'StartMenuExperienceHost'), @(5.9, 4242, 'TslGame'),
+  @(6.2, 500, 'KakaoTalk'), @(6.6, 4242, 'TslGame'), @(9.5, 500, 'KakaoTalk'), @(9.8, 4242, 'TslGame'), @(10.1, 501, 'Discord'), @(10.5, 4242, 'TslGame'),
+  @(13.0, 500, 'KakaoTalk'), @(13.9, 4242, 'TslGame'), @(14.1, 501, 'Discord'), @(14.4, 4242, 'TslGame'))
+$fhIv = @(FgIvOf $fhE 1000 100.0 20 @(4242) $null 99)
+$fhH = @(@(2.0, 'chrome'), @(6.1, 'KakaoTalk'), @(6.2, 'KakaoTalk'), @(5.7, ''), @(10.1, 'Discord'), @(14.0, 'Discord')) | ForEach-Object {
+  $h = FgHit $fhIv ([double]$_[0]); $got = $(if ($h) { [string]$h.n } else { $null })
+  if ($null -eq $h -or $got -ne $_[1]) { '{0}초 → {1}(기대 {2})' -f $_[0], (D $got), (D $_[1]) }
+}
+FgMark $fhIv $null 20.0; $fhP = FgHit $fhIv 6.1
+Expect ($fhIv.Count -eq 7 -and -not @($fhH).Count -and $fhP -and $fhP.iv.pop -and $fhP.iv.k -eq 'KakaoTalk') ('멈춤과 겹친 구간이 여럿이면 가장 가까운 것·셸을 건너뛴 이름 (구간 {0}개, 틀린 것: {1})' -f $fhIv.Count, (@($fhH) -join ', '))
+# 게임 창이 아직 맨 앞에 안 왔을 때 시작한 구간(pre - 카운트다운이 끝날 때 앞에 있던 런처 등)은 잠깐 앞에 온 것이 아님. 게임 창이 온 뒤의 알림 창은 그대로
+$fpIv = @(FgIvOf (FwEv @(@(-0.5, 600, 'Battle.net'), @(1.6, 4242, 'TslGame'), @(5.0, 500, 'KakaoTalk'), @(5.5, 4242, 'TslGame'))) 1000 100.0 20 @(4242) $null 99)
+FgMark $fpIv $null 20.0; $fpS = FmS $fpIv
+Expect ($fpS -eq 'Battle.net / KakaoTalk*' -and $fpIv.Count -eq 2 -and $fpIv[0].pre -and -not $fpIv[1].pre) ('게임 창이 오기 전에 시작한 구간은 알림 창이 아님 (실제 {0}, pre {1}/{2})' -f $fpS, $fpIv[0].pre, $fpIv[1].pre)
+# 감시 구간이 많아도(반으로 나눠 찾음) 하나씩 다 보는 것과 같은 구간
+function FgHitLin($ivs, [double]$x0) {
+  $hit = $null; $hd = [double]::MaxValue
+  foreach ($iv in @($ivs)) {
+    $a = [double]$iv.a; $b = [double]$iv.b
+    if ($a -gt $x0 + 0.25 -or $b -le $x0 - 0.5) { continue }
+    $d = $(if ($a -le $x0 -and $b -gt $x0) { 0.0 } elseif ($a -gt $x0) { $a - $x0 } else { $x0 - $b + 1e-6 })
+    if ($d -lt $hd) { $hit = $iv; $hd = $d }
+  }
+  return $hit
+}
+$fbEv = @(, @(-1, 4242, 'TslGame')); $fbT = 0.5
+for ($i = 0; $i -lt 60; $i++) { $ln = 0.1 + (($i * 5) % 4) * 0.1; $gp = 0.1 + (($i * 7) % 6) * 0.1; $fbEv += , @($fbT, (5000 + $i % 3), ('App' + ($i % 3))); $fbEv += , @(($fbT + $ln), 4242, 'TslGame'); $fbT += $ln + $gp }
+$fbIv = @(FgIvOf (FwEv $fbEv) 1000 100.0 60 @(4242) $null 99)
+$fbBad = 0; $fbHit = 0
+for ($c = 0; $c -le 800; $c++) {
+  $x0 = $c * 0.05; $h1 = FgHit $fbIv $x0; $h2 = FgHitLin $fbIv $x0
+  if ($h1) { $fbHit++ }
+  if (-not (($null -eq $h1 -and $null -eq $h2) -or ($h1 -and $h2 -and [object]::ReferenceEquals($h1.iv, $h2)))) { $fbBad++ }
+}
+Expect ($fbIv.Count -eq 60 -and $fbBad -eq 0 -and $fbHit -gt 300) ('감시 구간 60개: 반으로 나눠 찾은 것 = 하나씩 본 것 (구간 {0}개, 틀린 것 {1}개, 찾은 것 {2}개/801)' -f $fbIv.Count, $fbBad, $fbHit)
+
+# 프로그램 본문(맨 앞 창 감시 표시·알림 창 때 기록·멈춤 후보·뺄 구간·fgApps·판정)을 파일 순서대로 그대로 꺼내 돌림: 알림 창 판정·멈춤 문구·
+#  게임 창이 맨 앞에 없던 시간 판정이 함께 맞는지(함수만이 아니라 그것을 쓰는 본문 줄 - 차례·변수 이름이 바뀌어도 잡힘)
+foreach ($fn in @('Mmss', 'FrzLen', 'FrzWin')) { $d = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true); . ([scriptblock]::Create($d.Extent.Text)) }
+$fgTop = @($ast.EndBlock.Statements)
+function TopAt($pred) { $ln = @($fgTop | Where-Object { & $pred $_ } | ForEach-Object { $_.Extent.StartLineNumber }); return @($fgTop | Where-Object { $ln -contains $_.Extent.StartLineNumber }) }
+$SA = [System.Management.Automation.Language.AssignmentStatementAst]; $ST = [System.Management.Automation.Language.TryStatementAst]; $SI = [System.Management.Automation.Language.IfStatementAst]
+$fgSel = @(
+  @('$bgAcRx', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$bgAcRx' }),
+  @('$tailLo', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$tailLo' }),
+  @('FgMark', { param($s) $s -is $ST -and $s.Extent.Text.StartsWith('try { FgMark') }),
+  @('$awayPopS', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$awayPopS' }),
+  @('$apIv', { param($s) $s -is $ST -and $s.Extent.Text.Contains('$apIv = ') }),
+  @('$frzList', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$frzList' }),
+  @('멈춤 후보', { param($s) $s -is $ST -and $s.Extent.Text.Contains('if ($fps -and $ftMaxTl.Count)') }),
+  @('$awLo', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$awLo' }),
+  @('다른 창 구간', { param($s) $s -is $ST -and $s.Extent.Text.Contains('$kn = @($tl') }),
+  @('$fwLo', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$fwLo' }),
+  @('FwWin', { param($s) $s -is $ST -and $s.Extent.Text.Contains('FwWin $fgIv') }),
+  @('$fgSw', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$fgSw' }),
+  @('fgApps', { param($s) $s -is $SI -and $s.Clauses[0].Item1.Extent.Text -eq '$fgW -and $gameIds.Count' }),
+  @('$uW', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$uW' }),
+  @('다른 창 판정', { param($s) $s -is $SI -and $s.Clauses[0].Item1.Extent.Text -eq '$null -ne $awayS -and $awayS - $awayPopS -ge 3' }),
+  @('$popBig', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$popBig' }),
+  @('$fgPopA', { param($s) $s -is $SA -and $s.Left.Extent.Text -eq '$fgPopA' }),
+  @('알림 창 판정', { param($s) $s -is $SI -and $s.Clauses[0].Item1.Extent.Text -eq '$fgPopA.Count' }))
+$fgMiss = New-Object System.Collections.ArrayList; $fgSt = @{}
+foreach ($p in $fgSel) { $m = @(TopAt $p[1]); if (-not $m.Count) { [void]$fgMiss.Add($p[0]) }; foreach ($s in $m) { $fgSt[$s.Extent.StartOffset] = $s } }
+$fq = $ast.Find({ param($n) $n -is $SI -and $n.Clauses[0].Item1.Extent.Text -eq '$fps.freezeN -ge 1' }, $true)
+if ($fq) { $fgSt[$fq.Extent.StartOffset] = $fq } else { [void]$fgMiss.Add('멈춤 판정') }
+$fgBody = @($fgSt.Keys | Sort-Object | ForEach-Object { $fgSt[$_] })
+Expect (-not $fgMiss.Count) ('본문에서 꺼낼 줄을 모두 찾음 ({0}개, 못 찾은 것: {1})' -f $fgBody.Count, (@($fgMiss) -join ', '))
+# $evs 감시 @(초, 번호, 이름), $tlFg 1초 기록의 맨 앞(초 → 번호, 없으면 게임 4242), $frz @(멈추기 시작한 초, ms), 이 점검 프로그램 99
+function FgRun($evs, [int]$sec, $tlFg, $frz, $tCutV, $awayV) {
+  $qpc0 = 1000; $qpcF = 100.0; $Seconds = $sec; $tCut = $tCutV; $awayS = $awayV; $gameIds = @(4242); $uwp = @{}; $evRaw = @(); $gwDead = $false; $nvT = @(); $nvM = @(); $gpu = [ordered]@{}
+  $verd = New-Object System.Collections.ArrayList; $usageExK = $null; $usageExS = $null; $cand = $null
+  $fgW = FwEv $evs; $fgIv = @(FgIvOf $fgW $qpc0 $qpcF $Seconds $gameIds $uwp 99)
+  $tl = New-Object System.Collections.ArrayList
+  for ($s = 0; $s -lt $Seconds; $s++) { [void]$tl.Add([ordered]@{ t = [double]$s; cpu = 45; mem = 56; dlat = 3; gw = 0; fg = $(if ($tlFg.ContainsKey($s)) { $tlFg[$s] } else { 4242 }) }) }
+  $ftMaxTl = @(for ($b = 0; $b -lt $Seconds; $b++) { 7.0 }); $ftMaxAt = @(for ($b = 0; $b -lt $Seconds; $b++) { $b + 0.9 }); $big = 0; $mx = 7
+  foreach ($z in @($frz)) { $x1 = [double]$z[0] + $z[1] / 1000.0; $b = [int][math]::Floor($x1); $ftMaxTl[$b] = [double]$z[1]; $ftMaxAt[$b] = $x1; if ($z[1] -ge 1000) { $big++ }; if ($z[1] -gt $mx) { $mx = $z[1] } }
+  $fps = [ordered]@{ freezeN = $big; freezeMaxMs = $mx; exS = 1.0 }
+  foreach ($st in $fgBody) { . ([scriptblock]::Create($st.Extent.Text)) }
+  return [pscustomobject]@{ sw = $fgSw; brief = $fgBrief; apps = ((@($fgApps) | ForEach-Object { '{0}:{1}' -f $_.n, $_.b }) -join ','); pop1 = $frz1Pop; n1 = $frz1N; apop = $awayPopS; pb = ((@($fgApps) | Where-Object { $_.pb } | ForEach-Object { $_.n }) -join ','); verd = (@($verd) -join ' / ') }
+}
+$G = 'TslGame'
+# 1초 기록도 본 알림 창(12.6~13.8초 Steam, 13초 기록): 잠깐 앞에 온 것(fgBrief·fgApps.b·판정), 그 1초는 다른 창 판정에서 뺌, 그때 1.2초 멈춤은 '문제 아니에요'가 아님
+$rS = FgRun @(@(0.0, 4242, $G), @(12.6, 4246, 'Steam'), @(13.8, 4242, $G)) 20 @{ 13 = 4246 } @(, @(12.7, 1200)) $null 1
+Expect ($rS.brief -eq 1 -and $rS.apps -eq 'Steam:1' -and $rS.pop1 -eq 1 -and $rS.apop -eq 1 -and $rS.verd -match '1초 넘게 멈춘 적 1번\(가장 길게 1\.2초\) - 다른 프로그램 창이 잠깐 게임 창 앞에 온 때예요\(아래 판정 참고\)' -and $rS.verd -match '잠깐 게임 창 앞에 왔어요\(Steam 1번\)' -and $rS.verd -notmatch '문제 아니에요|맨 앞에 없었어요') ('본문: 1초 기록도 본 알림 창 - 알림 창 판정·그때 멈춤 (실제 brief {0}, {1}, pop {2}, 뺀 1초 {3}: {4})' -f $rS.brief, $rS.apps, $rS.pop1, $rS.apop, $rS.verd)
+# 1초 넘는 멈춤 둘: Alt+Tab(이 점검 프로그램 창 2.6~5.6초, 1초 기록이 봄) 1번 + 감시로만 본 KakaoTalk 알림 창 1번 → 섞인 문구. 게임 멈춤 1번 더 → '게임 창이 뒤에 있던 때 2번은 뺌'
+$evM = @(@(0.0, 4242, $G), @(2.6, 99, 'pwsh'), @(5.6, 4242, $G), @(10.3, 4243, 'KakaoTalk'), @(10.7, 4242, $G))
+$rM = FgRun $evM 20 @{ 3 = 99; 4 = 99; 5 = 99 } @(@(3.2, 1500), @(10.3, 1500)) $null 3
+$rM3 = FgRun $evM 20 @{ 3 = 99; 4 = 99; 5 = 99 } @(@(3.2, 1500), @(10.3, 1500), @(16.2, 1200)) $null 3
+Expect ($rM.pop1 -eq 1 -and $rM.n1 -eq 0 -and $rM.verd -match '1초 넘게 멈춘 적 2번\(가장 길게 1\.5초\) - 모두 게임 창이 뒤에 있던 때예요\(그중 1번은 다른 프로그램 창이 잠깐 게임 창 앞에 온 때 - 아래 판정 참고, 나머지는 게임 창을 내려 둔\(Alt\+Tab\) 때라 문제 아니에요\)' -and $rM3.verd -match '1초 넘게 멈춘 적 1번\(가장 길게 1\.2초, 게임 창이 뒤에 있던 때 2번은 뺌\) - 저장 장치') ('본문: 알림 창·Alt+Tab 이 섞인 1초 넘는 멈춤 문구 (실제 {0} | {1})' -f $rM.verd, $rM3.verd)
+# 멈출 때까지 끝낸 때 끝 구간(게임이 20.5초에 꺼지고 런처가 맨 앞, 마지막 게임 창 기록 20초, 측정 21초)은 알림 창이 아님 - 본문이 $tailLo 를 FgMark 전에 정해야 함
+$rT = FgRun @(@(0.0, 4242, $G), @(20.5, 600, 'Launcher')) 21 @{} @() 20.0 0
+Expect ($rT.sw -eq 1 -and $rT.brief -eq 0 -and $rT.apps -eq 'Launcher:0' -and $rT.verd -notmatch '잠깐 게임 창 앞에') ('본문: 끝 구간의 런처는 잠깐 앞에 온 것 아님 (실제 sw {0}, brief {1}, {2}: {3})' -f $rT.sw, $rT.brief, $rT.apps, $rT.verd)
+# 프로그램 9개: 알림 창(가장 짧음 - KakaoTalk 0.3초)도 8개 안에 남아 판정에 나옴
+$ev9 = @(, @(0.0, 4242, $G)); $k9 = 0; foreach ($nm in @('A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8')) { $a0 = 2 + 6 * $k9; $ev9 += , @($a0, (5000 + $k9), $nm); $ev9 += , @(($a0 + 3.5), 4242, $G); $k9++ }
+$ev9 += , @(50.0, 4243, 'KakaoTalk'); $ev9 += , @(50.3, 4242, $G)
+$r9 = FgRun $ev9 60 @{} @() $null 0
+Expect ($r9.sw -eq 9 -and @($r9.apps -split ',').Count -eq 8 -and $r9.apps -match 'KakaoTalk:1' -and $r9.verd -match '잠깐 게임 창 앞에 왔어요\(KakaoTalk 1번\)') ('본문: 프로그램 9개 중 알림 창은 8개 안에 (실제 {0}: {1})' -f $r9.apps, $r9.verd)
+# 1초 기록이 알림 창을 세 번 봄(KakaoTalk 0.5초씩 - 5·10·15초 기록): 알림 창 판정만, 게임 창이 맨 앞에 없던 시간 판정('측정 중에는 게임만 하세요')은 아님.
+#  그 밖에 Alt+Tab(이 점검 프로그램 창 1.6~4.4초 - 2·3·4초 기록)이 더 있으면 알림 창 때를 뺀 3초로 다른 창 판정(문구의 초는 전체 6초)
+$evK = @(@(0.0, 4242, $G), @(4.8, 4243, 'KakaoTalk'), @(5.3, 4242, $G), @(9.8, 4243, 'KakaoTalk'), @(10.3, 4242, $G), @(14.8, 4243, 'KakaoTalk'), @(15.3, 4242, $G))
+$rK = FgRun $evK 20 @{ 5 = 4243; 10 = 4243; 15 = 4243 } @() $null 3
+$rK2 = FgRun (@(@(0.0, 4242, $G), @(1.6, 99, 'pwsh'), @(4.4, 4242, $G)) + @($evK | Select-Object -Skip 1)) 20 @{ 2 = 99; 3 = 99; 4 = 99; 5 = 4243; 10 = 4243; 15 = 4243 } @() $null 6
+Expect ($rK.sw -eq 3 -and $rK.brief -eq 3 -and $rK.apps -eq 'KakaoTalk:3' -and $rK.apop -eq 3 -and $rK.verd -match '잠깐 게임 창 앞에 왔어요\(KakaoTalk 3번\)' -and $rK.verd -notmatch '맨 앞에 없었어요' -and $rK2.apop -eq 3 -and $rK2.verd -match '측정 중 6초 동안 게임 창이 맨 앞에 없었어요' -and $rK2.verd -match '\(KakaoTalk 3번\)') ('본문: 1초 기록이 본 알림 창은 다른 창 판정에서 뺌 (실제 뺀 1초 {0}: {1} | Alt+Tab 더하면 뺀 1초 {2}: {3})' -f $rK.apop, $rK.verd, $rK2.apop, $rK2.verd)
+# 측정 시작 때 앞에 있던 런처(Battle.net - 카운트다운 동안 게임 창이 아직 안 옴, 0·1초 기록)는 알림 창이 아님
+$rP = FgRun @(@(-0.5, 600, 'Battle.net'), @(1.6, 4242, $G)) 20 @{ 0 = 600; 1 = 600 } @() $null 2
+Expect ($rP.sw -eq 1 -and $rP.brief -eq 0 -and $rP.apps -eq 'Battle.net:0' -and $rP.apop -eq 0 -and $rP.verd -notmatch '잠깐 게임 창 앞에|맨 앞에 없었어요') ('본문: 측정 시작 때 앞에 있던 런처는 알림 창 아님 (실제 sw {0}, brief {1}, {2}: {3})' -f $rP.sw, $rP.brief, $rP.apps, $rP.verd)
+# 알림 창 판정 차례: 1초 넘는 멈춤을 낸 프로그램(Discord 1번 - 그때 1.5초 멈춤) 먼저, 그다음 많은 것(KakaoTalk 2번)·같으면 오래 앞이던 것. 안티치트는
+#  확장자(.des)를 떼고 이름에 표시(3개까지 - vgtray 는 넷째). fgApps 의 pb 는 그 멈춤을 낸 프로그램에만(웹 앱이 같은 차례로)
+$evB = @(@(0.0, 4242, $G), @(3.2, 4243, 'KakaoTalk'), @(3.6, 4242, $G), @(8.2, 4243, 'KakaoTalk'), @(8.6, 4242, $G), @(12.3, 4244, 'Discord'), @(12.7, 4242, $G),
+  @(18.2, 4245, 'GameMon64.des'), @(18.6, 4242, $G), @(24.2, 4246, 'vgtray'), @(24.5, 4242, $G))
+$rB = FgRun $evB 30 @{} @(, @(12.3, 1500)) $null 0
+$rA = FgRun @(@(0.0, 4242, $G), @(5.2, 4246, 'vgtray'), @(5.5, 4242, $G)) 20 @{} @() $null 0
+Expect ($rB.brief -eq 5 -and $rB.pb -eq 'Discord' -and $rB.verd -match '잠깐 게임 창 앞에 왔어요\(Discord 1번, KakaoTalk 2번, GameMon64\.des\(안티치트\) 1번\)' -and $rA.pb -eq '' -and $rA.verd -match '잠깐 게임 창 앞에 왔어요\(vgtray\(안티치트\) 1번\)' -and $rA.verd -match '안티치트·PC방 관리 프로그램은 빼지 말고 알림 설정만 확인') ('본문: 알림 창 차례(1초 넘게 멈춘 프로그램 먼저)·pb·안티치트 표시 (실제 brief {0}, pb {1}: {2} | pb {3}: {4})' -f $rB.brief, $rB.pb, $rB.verd, $rA.pb, $rA.verd)
+# 감시 기록이 가득 참(4000개 - full, e 는 그때 시각): 열린 구간은 e 에서 닫고, 진단 기록 줄에 그 뒤로는 1초 기록으로만이라고(프로그램 줄을 그대로 꺼내 돌림)
+$fwF = FwEv @(@(0.0, 4242, $G), @(6.0, 4243, 'KakaoTalk')); $fwF.full = $true; $fwF.e = [long](1000 + 8.5 * 100)
+$fIv = @(FgIvOf $fwF 1000 100.0 20 @(4242) $null 99)
+$fLog = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text.StartsWith("Log ('맨 앞 창 감시(0.05초마다)") }, $true)
+$fOut = $(if ($fLog) { & { $fgW = $fwF; $fgIv = $fIv; $qpc0 = 1000; $qpcF = 100.0; $script:fLogT = $null; function Log($t) { $script:fLogT = [string]$t }; . ([scriptblock]::Create($fLog.Extent.Text)) }; $script:fLogT } else { '진단 기록 줄 못 찾음' })
+Expect ($fIv.Count -eq 1 -and (FwR $fIv[0].b) -eq 8.5 -and $fOut -match '게임 창이 아닌 때 1번 · 기록이 가득 차 8\.5초 뒤로는 1초마다 기록으로만') ('감시 기록이 가득 참: 구간은 그때 닫고 진단 기록에 표시 (실제 {0} | {1})' -f (IvS $fIv), $fOut)
+# 측정 중 예기치 않은 오류(측정 반복 밖 catch 본문을 그대로 꺼내 돌림): 측정 시간은 그때까지 잰 만큼(멈출 때까지는 최대 60분이 아님, 정한 시간도 그때까지 -
+#  아니면 결과의 측정 시간·맨 앞 창 감시 구간이 그때까지 늘어남), 잰 것이 없으면 그대로
+$ceTry = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $n.CatchClauses.Count -and $n.CatchClauses[0].Body.Extent.Text.Contains('$script:measErr = $_') }, $true)
+function CeRun([bool]$us, [int]$sec, [int]$n) {
+  $untilStop = $us; $untilMax = 3600; $Seconds = $sec; $tl = New-Object System.Collections.ArrayList; for ($s = 0; $s -lt $n; $s++) { [void]$tl.Add(@{ t = [double]$s }) }
+  try { throw 'sim: 측정 중 오류' } catch { foreach ($st in $ceTry.CatchClauses[0].Body.Statements) { . ([scriptblock]::Create($st.Extent.Text)) } }
+  return $Seconds
+}
+$script:measErr = $null
+$ce = $(if ($ceTry) { @((CeRun $true 3600 21), (CeRun $false 60 21), (CeRun $false 60 0), (CeRun $false 20 20)) -join ',' } else { 'catch 못 찾음' })
+Expect ($ce -eq '21,21,60,20' -and [string]$script:measErr -eq 'sim: 측정 중 오류') ('측정 중 오류: 측정 시간은 그때까지 잰 만큼 (멈출 때까지 21초·정한 60초 중 21초·잰 것 없음·정한 20초 다 잼 → {0}, 오류 {1})' -f $ce, $script:measErr)
 
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail) { Write-Output ('계산 비교 {0}개 실패' -f $fail); exit 1 }

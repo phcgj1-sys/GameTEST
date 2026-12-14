@@ -448,6 +448,40 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
     await imp(mkT('2026-12-13 12:07', 0, 1.0, 120)); await imp(mkT('2026-12-13 12:08', 8, null, 60)); const dB = await pF.innerText('#gtDetail');
     await imp(mkT('2026-12-13 12:09', 8, null, 60)); await imp(mkT('2026-12-13 12:10', 0, 1.0, 120)); const dC = await pF.innerText('#gtDetail');
     ok(/이전 테스트\(2026-12-13 12:05\)와 비교/.test(dA) && !cmpTxt.test(dA) && /이전 테스트\(2026-12-13 12:07\)와 비교/.test(dB) && cmpTxt.test(dB) && /이전 테스트\(2026-12-13 12:09\)와 비교/.test(dC) && cmpTxt.test(dC), '이전 테스트와 비교: 다른 창 시간은 Alt+Tab 때를 빼지 않은 쪽 것으로 봄 (' + cmpTxt.test(dA) + ', ' + cmpTxt.test(dB) + ', ' + cmpTxt.test(dC) + ')');
+    // 다른 프로그램 창이 잠깐 앞에 온(알림·팝업 창) 때의 1초 넘는 멈춤: Alt+Tab 때와 섞이면 섞인 문구(확인), 게임 멈춤이 더 있으면 '게임 창이 뒤에 있던 때 N번은 뺌'
+    //  (고칠 것), 알림 창 줄은 흐리게 하지 않음. 1초 기록이 본 알림 창 때(awayPopS)를 뺀 다른 창 시간이 3초 아래면 '측정 중 다른 창' 없음. 안티치트는 이름에 표시·알림 설정만
+    const mkP = (seat, time, ex) => 'PCBANGG1:' + b64(Object.assign(JSON.parse(Buffer.from(mk(seat, 0).slice(9), 'base64').toString('utf8')), {
+      time, fps: { avg: 140, low1: 90, freezeN: 2, freezeMaxMs: 1500, pauseS: 0, exS: 2 }, fgSw: 2, fgBrief: 1, fgApps: [{ n: 'KakaoTalk', c: 1, s: 0.4, b: 1 }, { n: '점검 프로그램 창', c: 1, s: 3, b: 0 }],
+      frzN: 2, frzAwN: 2, frz1N: 0, frz1Pop: 1, frz: [{ t: 3, ms: 1500, why: ['away'], fg: '점검 프로그램 창' }, { t: 10, ms: 1500, why: ['away'], fg: 'KakaoTalk', pop: 'KakaoTalk' }] }, ex || {}));
+    const fzPill = () => pF.evaluate(() => { const li = [...document.querySelectorAll('#gtDetail .fixlist li')].find(x => /1초 넘게 멈춤/.test(x.textContent)); return li ? li.querySelector('.pill').textContent : ''; });
+    const fzRows = () => pF.evaluate(() => [...document.querySelectorAll('#gtDetail .frztbl tbody tr')].map(tr => tr.cells[0].textContent + (tr.classList.contains('muted') ? ' 흐림' : '') + ' ' + tr.cells[2].textContent).join(' / '));
+    await imp(mkP(21, '2026-12-13 13:21')); const dP1 = await pF.innerText('#gtDetail'), pl1 = await fzPill(), rw1 = await fzRows();
+    ok(dP1.indexOf('게임 화면이 1초 넘게 멈춤 2번 (가장 길게 1.5초)') >= 0 && dP1.indexOf('1초 넘게 멈춘 때는 모두 게임 창이 뒤에 있던 때예요. 그중 1번은 다른 프로그램 창이 잠깐 게임 창 앞에 온 때라, 직접 바꾼 게 아니면 아래 확인에 나온 프로그램의 알림을 끄거나 시작 프로그램에서 빼세요(안티치트·PC방 관리 프로그램은 알림 설정만). 나머지는 게임 창을 내려 둔(Alt+Tab) 때라 문제 아니에요.') >= 0 && pl1 === '확인'
+      && rw1 === '0:03 흐림 게임 창이 뒤에 있었음(맨 앞: 점검 프로그램 창) / 0:10 다른 프로그램 창이 잠깐 앞에 옴(맨 앞: KakaoTalk)' && dP1.indexOf('측정 중 다른 프로그램 창이 잠깐 게임 창 앞에 옴 (KakaoTalk 1번)') >= 0,
+      '알림 창·Alt+Tab 이 섞인 1초 넘는 멈춤: 섞인 문구·확인, 알림 창 줄은 안 흐림 (' + pl1 + ' | ' + rw1 + ')');
+    await imp(mkP(22, '2026-12-13 13:22', { fps: { avg: 140, low1: 90, freezeN: 3, freezeMaxMs: 1500, pauseS: 0, exS: 2 }, frzN: 3, frz1N: 1, frz1Ms: 1200,
+      frz: [{ t: 3, ms: 1500, why: ['away'], fg: '점검 프로그램 창' }, { t: 10, ms: 1500, why: ['away'], fg: 'KakaoTalk', pop: 'KakaoTalk' }, { t: 16, ms: 1200, why: [] }] }));
+    const dP2 = await pF.innerText('#gtDetail'), pl2 = await fzPill();
+    ok(dP2.indexOf('게임 화면이 1초 넘게 멈춤 1번 (가장 길게 1.2초, 게임 창이 뒤에 있던 때 2번은 뺌)') >= 0 && pl2 === '고칠 것', '알림 창 멈춤과 게임 멈춤: 게임 멈춤만 세고 뒤에 있던 때는 뺌·고칠 것 (' + pl2 + ')');
+    await imp(mkP(23, '2026-12-13 13:23', { awayS: 4, awayPopS: 4 })); const dP3 = await pF.innerText('#gtDetail');
+    await imp(mkP(24, '2026-12-13 13:24', { awayS: 6, awayPopS: 2 })); const dP4 = await pF.innerText('#gtDetail');
+    ok(!/게임 창이 맨 앞에 없었음/.test(dP3) && dP4.indexOf('측정 중 6초 동안 게임 창이 맨 앞에 없었음') >= 0, '1초 기록이 본 알림 창 때(awayPopS)를 빼고 3초 이상일 때만 측정 중 다른 창 (4초 중 4초 뺌 ' + /맨 앞에 없었음/.test(dP3) + ', 6초 중 2초 뺌 ' + /6초 동안/.test(dP4) + ')');
+    await imp(mkP(25, '2026-12-13 13:25', { fps: { avg: 140, low1: 90, freezeN: 1, freezeMaxMs: 1500, pauseS: 0, exS: 2 }, fgApps: [{ n: 'vgtray', c: 1, s: 0.3, b: 1 }, { n: 'explorer', c: 1, s: 0.2, b: 0 }],
+      frzN: 1, frzAwN: 1, frz: [{ t: 10, ms: 1500, why: ['away'], fg: 'vgtray', pop: 'vgtray' }] }));
+    const dP5 = await pF.innerText('#gtDetail');
+    ok(dP5.indexOf('측정 중 다른 프로그램 창이 잠깐 게임 창 앞에 옴 (vgtray(안티치트) 1번)') >= 0 && dP5.indexOf('안티치트·PC방 관리 프로그램은 빼지 말고 그 프로그램의 알림 설정만 확인하세요.') >= 0 && dP5.indexOf('vgtray(안티치트) 1번 0.3초, explorer(바탕 화면·작업 표시줄) 1번 0.2초') >= 0,
+      '알림 창이 안티치트면 이름에 표시·빼지 말고 알림 설정만, 윈도우 셸은 쉬운 이름');
+    // 알림 창 차례: 1초 넘는 멈춤을 낸 프로그램(점검 프로그램이 모든 멈춤으로 표시한 pb - 멈춤 기록은 12개까지만 옴) 먼저, 횟수가 적어도.
+    //  pb 가 없던 예전 결과는 멈춤 기록의 pop 으로. 매장 현황 좌석에 붙여도(저장할 때 줄인 결과) 차례가 같음
+    const fgP6 = [{ n: 'Discord', c: 3, s: 0.9, b: 3 }, { n: 'NVIDIA Share', c: 2, s: 0.6, b: 2 }, { n: 'Steam', c: 2, s: 0.5, b: 2 }, { n: 'KakaoTalk', c: 1, s: 1.2, b: 1 }];
+    const p6Txt = '측정 중 다른 프로그램 창이 잠깐 게임 창 앞에 옴 (KakaoTalk 1번, Discord 3번, NVIDIA Share 2번)';
+    await imp(mkP(26, '2026-12-13 13:26', { fps: { avg: 140, low1: 90, freezeN: 1, freezeMaxMs: 1500, pauseS: 0, exS: 2 }, fgSw: 8, fgBrief: 8, fgApps: fgP6.map(x => x.n === 'KakaoTalk' ? Object.assign({ pb: 1 }, x) : x), frzN: 0, frzAwN: 0, frz1Pop: 1, frz: [] }));
+    const dP6 = await pF.innerText('#gtDetail'); await pF.click('#gtToShop'); await pF.waitForTimeout(150);
+    await imp(mkP(27, '2026-12-13 13:27', { fps: { avg: 140, low1: 90, freezeN: 1, freezeMaxMs: 1500, pauseS: 0, exS: 2 }, fgSw: 8, fgBrief: 8, fgApps: fgP6, frzN: 1, frzAwN: 1, frz1Pop: 1, frz: [{ t: 10, ms: 1500, why: ['away'], fg: 'KakaoTalk', pop: 'KakaoTalk' }] }));
+    const dP7 = await pF.innerText('#gtDetail'); await pF.click('#gtToShop'); await pF.waitForTimeout(150);
+    const shP = await pF.evaluate(() => { const P = window.__pcbang, o = {}; P.shopRows().forEach(r => { if (r.seat == 26 || r.seat == 27) { const p = r.pr.find(x => x.id === 'gt-fgsteal'); o[r.seat] = (p ? p.t : '') + ' | ' + (/잠깐 게임 창 앞에 옴 \(KakaoTalk 1번, Discord 3번/.test(P.seatReportHTML(r.e.key)) ? '보고서 같음' : '보고서 다름'); } }); return o; });
+    ok(dP6.indexOf(p6Txt) >= 0 && dP7.indexOf(p6Txt) >= 0 && shP[26] === p6Txt + ' | 보고서 같음' && shP[27] === p6Txt + ' | 보고서 같음',
+      '알림 창 차례: 1초 넘게 멈춘 프로그램 먼저(pb·예전 결과는 멈춤 기록), 매장 현황·좌석 보고서도 같음 (' + JSON.stringify(shP) + ')');
     await pF.context().close();
   }
 
@@ -681,7 +715,7 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
       else ok(ra.status === 0, ra.status === 0 ? oa.split('\n').pop() : '윈도우 PowerShell 5.1 호환: ' + oa.slice(0, 600));
     }
 
-    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 41개 - 기록 시각이 중요한 11개를 먼저 따로, 나머지는 동시)
+    // 프로그램 모의 실행(가짜 PresentMon·nvidia-smi·윈도우 명령으로 game-test.ps1·pc-check.ps1 을 끝까지 실행, 시나리오 44개 - 기록 시각이 중요한 12개를 먼저 따로, 나머지는 동시)
     // → 그 결과 코드를 웹 앱에 그대로 넣어 보기(프로그램 → 웹 앱 끝까지). PCB_SKIP_SIM=1 이면 건너뜀
     if (!r.error && !process.env.PCB_SKIP_SIM) {
       const fs = require('fs'), codesF = path.join(require('os').tmpdir(), 'pcb_simcodes_' + process.pid + '.json');
@@ -693,12 +727,21 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
         let hd = ''; const bad = [];
         outS.split('\n').forEach(l => { if (/^\[/.test(l)) hd = l.trim(); else if (/FAIL/.test(l)) bad.push(hd + ' ' + l.trim()); });
         ok(rs.status === 0, '프로그램 모의 실행(게임 테스트·PC 점검): ' + (rs.status === 0 ? outS.split('\n').pop() : (bad.join(' / ') || outS.slice(-400)).slice(0, 900)));
-        ok(Object.keys(codes).length === 39, '모의 실행 결과 코드 39개 (' + Object.keys(codes).join(',') + ')');
+        ok(Object.keys(codes).length === 41, '모의 실행 결과 코드 41개 (' + Object.keys(codes).join(',') + ')');
         // 게임 테스트 결과 코드 → 실전 테스트 화면(판정 문구·FPS 못 잰 까닭)
         const GT = {
+          // 알림 창 셋(KakaoTalk 4.6~5.8초 - 1초 기록도 봄, KakaoTalk 10.3~10.7초·Discord 15.3초 - 맨 앞 창 감시만 봄, Discord 를 닫고 바탕 화면을 거쳐 돌아옴):
+          //  그때 멈춤은 다른 프로그램 창이 잠깐 앞에 온 때(흐리게 하지 않음), 알림을 끄라는 확인(먼저 앞에 온 프로그램 - explorer 아님, 1초 넘게 멈춘 것 먼저),
+          //  1초 넘는 멈춤은 '문제 아니에요'가 아니라 그 확인을 가리킴, 1초 기록이 본 알림 창 때는 '측정 중 다른 창'이 아님, 맨 앞에 온 프로그램(횟수·시간 - 윈도우 셸은 쉬운 이름)
+          focus: { has: [/확인 측정 중 다른 프로그램 창이 잠깐 게임 창 앞에 옴 \(KakaoTalk 2번, Discord 1번\)/,
+            /확인 게임 화면이 1초 넘게 멈춤 2번 \(가장 길게 1\.5초\)\n1초 넘게 멈춘 때는 다른 프로그램 창이 잠깐 게임 창 앞에 온 때예요\. 직접 바꾼 게 아니면 아래 확인에 나온 프로그램의 알림을 끄거나 시작 프로그램에서 빼세요\(안티치트·PC방 관리 프로그램은 알림 설정만\)\./,
+            /0:04\s+1\.2초\s+다른 프로그램 창이 잠깐 앞에 옴\(맨 앞: KakaoTalk\)/, /0:10\s+\d{3}ms\s+다른 프로그램 창이 잠깐 앞에 옴\(맨 앞: KakaoTalk\)/, /0:15\s+1\.5초\s+다른 프로그램 창이 잠깐 앞에 옴\(맨 앞: Discord\)/,
+            /KakaoTalk 2번 1\.6초, explorer\(바탕 화면·작업 표시줄\) 1번 0\.2초, Discord 1번 0\.1초\s*게임 창 대신 맨 앞에 온 프로그램 \(0\.05초마다 확인 · 게임 창이 아닌 때 모두 3번\)/, /0\.2초 넘게 멈춘 때 \(게임 창이 뒤에 있던 때 3번 포함\)/,
+            /게임 창이 뒤에 있던\(Alt\+Tab·다른 프로그램 창\) 때를 앞뒤로 넉넉히 잡아 [\d.]+초는 FPS·1% 최저·끊김 계산에서 뺐어요/, /맨 앞 창은 0\.05초마다 봐서 알림 창처럼 잠깐 앞에 온 것도 잡아요\('다른 프로그램 창이 잠깐 앞에 옴'은 Alt\+Tab 과 달리 알릴 것이라 흐리게 하지 않아요\)/],
+            not: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /끊김 분당/, /순간 프레임 급락/, /게임 창이 뒤에 있었음\(/, /문제 아니에요/, /게임 창을 내려 둔 때/, /explorer \d+번[,)]/] },
           basic: { has: [/끊김 분당/, /평균 fps/, /0번\s*0\.2초 넘게 멈춘 때/, /측정하는 동안 게임 화면이 0\.2초 넘게 멈춘 적이 없어요/, /측정하는 동안 게임 멈춤과 관련된 경고·오류가 없었어요/, /3\.0ms\s*저장 장치 응답 평균 \(최고 3ms\)/], not: [/고칠 것/, /윈도우 이벤트\)/, /일부만 읽었어요|읽지 못했어요|일부만 읽어서|읽지 못해서/] },
           // 멈춤 기록·윈도우 이벤트: 시각·길이·원인·그때 상태 표, 종류별 판정(드라이버·노하드는 고칠 것), 멈춤과 겹친 저장 장치, 끊김 조언에 겹친 원인
-          freezelog: { has: [/멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 3번 \(게임 창을 내려 둔 때 1번 포함\)/, /0:04\s+1\.5초\s+그래픽 드라이버 오류, 저장 장치 느림·오류\s+CPU 45% · 메모리 56% · 저장 장치 900ms/, /0:11\s+600ms\s+노하드 연결 오류, 저장 장치 느림·오류/, /0:17\s+2\d\dms\s+게임 창이 뒤에 있었음\(Alt\+Tab\), 프로그램 응답 없음, 메모리 부족, CPU 꽉 참/,
+          freezelog: { has: [/멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 3번 \(게임 창을 내려 둔 때 1번 포함\)/, /0:04\s+1\.5초\s+그래픽 드라이버 오류, 저장 장치 느림·오류\s+CPU 45% · 메모리 56% · 저장 장치 900ms/, /0:11\s+600ms\s+노하드 연결 오류, 저장 장치 느림·오류/, /0:17\s+2\d\dms\s+게임 창이 뒤에 있었음\(맨 앞: 점검 프로그램 창\), 프로그램 응답 없음, 메모리 부족, CPU 꽉 참/,
             // '1초 넘게 멈춤'에는 1초 넘게 멈춘 때(0:04) 본 것만, 끊김·급락 조언에는 게임 창이 맨 앞이던 멈춤 전체(0:04·0:11)에서 본 것
             /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)\n[^\n]*멈춤 기록에서 같은 때 본 것: 그래픽 드라이버 오류 1번, 저장 장치 느림·오류 1번\./, /게임 중 끊김 분당 [\d.]+회\n[^\n]*멈춤 기록에서 같은 때 본 것: 저장 장치 느림·오류 2번, 그래픽 드라이버 오류 1번, 노하드 연결 오류 1번\./,
             // 종류별 횟수는 같은 초에 여러 줄 남은 것을 한 번으로(드라이버 2줄·WHEA 3줄·CPU 속도 제한 8줄이 각각 같은 초), USB 디스크·관련 없는 이벤트·측정 밖 이벤트는 뺌
@@ -711,14 +754,16 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
           // 멈춤이 많을 때(20번): Alt+Tab 이 아닌 것부터 긴 것 12개, 1초 넘게 멈춘 것 중 Alt+Tab 이 아닌 3초가 있으면 고칠 것, 이벤트를 일부만 읽었으면 알림
           frzmany: { has: [/고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 3\.0초, 게임 창을 내려 둔 때 1번은 뺌\)\n[^\n]*멈춤 기록에서 같은 때 본 것: 그래픽 드라이버 오류 1번, 프로그램 응답 없음 1번, 저장 장치 느림·오류 1번\./, /게임 중 끊김 분당 [\d.]+회\n[^\n]*멈춤 기록에서 같은 때 본 것: 그래픽 드라이버 오류 3번, 프로그램 응답 없음 3번, 저장 장치 느림·오류 2번\./,
             /확인 측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /확인 측정 중 랜카드 연결 끊김·재설정 7번 \(윈도우 이벤트\)/, /고칠 것 측정 중 그래픽 드라이버 오류·응답 중지 1번 \(윈도우 이벤트\)/, /확인 측정 중 바이오스\(펌웨어\)가 CPU 속도를 제한함 1번 \(윈도우 이벤트\)/, /확인 측정 중 프로그램 응답 없음·오류 종료 1번: TslGame\.exe \(윈도우 이벤트\)/, /확인 게임 화면이 0\.2초 넘게 멈춘 때 2번이 저장 장치 응답이 느려진 때\(최고 [\d,]+ms\)와 겹침/,
-            /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 20번 \(게임 창을 내려 둔 때 4번 포함\) — Alt\+Tab 이 아닌 것부터 긴 것 12개/, /0:05\s+4\.0초\s+게임 창이 뒤에 있었음\(Alt\+Tab\)\s+CPU/, /0:15\s+3\.0초\s+그래픽 드라이버 오류, 프로그램 응답 없음, 저장 장치 느림·오류\s+CPU 45% · 메모리 56% · 저장 장치 [\d,]+ms/, /0:26\s+300ms\s+겹친 원인 못 찾음/,
+            /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 20번 \(게임 창을 내려 둔 때 4번 포함\) — Alt\+Tab 이 아닌 것부터 긴 것 12개/, /0:05\s+4\.0초\s+게임 창이 뒤에 있었음\(맨 앞: 점검 프로그램 창\)\s+CPU/, /0:15\s+3\.0초\s+그래픽 드라이버 오류, 프로그램 응답 없음, 저장 장치 느림·오류\s+CPU 45% · 메모리 56% · 저장 장치 [\d,]+ms/, /0:26\s+300ms\s+겹친 원인 못 찾음/,
             /이벤트 로그 서비스가 늦게 답해 윈도우 이벤트 기록을 일부만 읽었어요/, /윈도우 이벤트 기록을 일부만 읽어서/, /0:21\s+랜카드\s*ixgbn 23 · 오류/, /0:25\s+CPU 속도 제한/, /0:18\s+프로그램 응답 없음·오류\s*Application Hang 1002 · 오류/],
             not: [/확인 게임 화면이 1초 넘게 멈춤/, /Alt\+Tab\) 시간이 있어요/, /0:(0[5-9]|1\d)\s+랜카드/, /Application Error/, /0:1[3-4]\s+\d+ms/] },
           untilstop: { has: [/\(멈출 때까지\)/, /측정을 끝내려고 게임에서 나온 마지막 \d초는 빼고 계산했어요/, /3초마다 평균 FPS/, /평균 fps/, /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 1번 \(게임 창을 내려 둔 때 1번 포함\)/], not: [/넉넉히 잡아/, /끊김\(스터터\)|절반 미만/] },
           // 곧바로 끝냄: 잘라 낸 기록이 없어도 마지막 게임 창 기록 뒤(끝내려고 나간 때의 20fps)는 빼서 끊김·급락 판정 없음
           untilquick: { has: [/\(멈출 때까지\)/, /평균 fps/], not: [/넉넉히 잡아/, /끊김\(스터터\)|절반 미만/, /끝내려고 게임에서 나온 마지막/, /게임 창이 맨 앞에 없었음/] },
           // 게임이 먼저 꺼짐: 꺼진 게임(TslGame)으로 결과, 런처를 보던 마지막 몇 초는 뺌
-          gameexit: { has: [/\(멈출 때까지\)/, /측정을 끝내려고 게임에서 나온 마지막 \d초는 빼고 계산했어요/, /평균 fps/], not: [/GameLauncher/, /게임 창이 맨 앞에 없었음/, /넉넉히 잡아/] },
+          gameexit: { has: [/\(멈출 때까지\)/, /측정을 끝내려고 게임에서 나온 마지막 \d초는 빼고 계산했어요/, /평균 fps/], not: [/GameLauncher/, /게임 창이 맨 앞에 없었음/, /넉넉히 잡아/, /잠깐 게임 창 앞에/] },
+          // 멈출 때까지 측정 중 예기치 않은 오류: 그때까지 잰 21초로 결과(측정 시간이 60분이 아님)
+          untilerr: { has: [/\(멈출 때까지\) \(측정 중 오류로 일찍 끝남\)/, /평균 fps/], not: [/60분/, /끝내려고 게임에서 나온 마지막/, /게임 창이 맨 앞에 없었음/, /잠깐 게임 창 앞에/] },
           copyvsync: { has: [/창 모드\(복사 방식\)로 실행됨/, /수직 동기화\(V-Sync\) 켜짐/, /화면에 못 나간 프레임 2\d%/, /입력 지연\(마우스·키보드→화면\) 중간 \d+ms/] },
           pause: { has: [/5초 넘는 7\.0초는 FPS 계산에서 뺌/, /고칠 것 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 7\.0초\)/] },
           hitch: { has: [/게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 1\.5초\)/] },
@@ -740,7 +785,7 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
           // 돌아온 뒤 첫 프레임 전까지 이어진 4.9초 멈춤도 Alt+Tab(점검 프로그램이 멈추고 처음 잰 기록으로 봄) → 확인·문제 아님, 멈춤 기록은 흐리게
           // 그 시간의 프레임을 빼고 계산했으므로(fps.exS) 측정 시간의 절반까지는 실측 FPS 데이터에 넣음, 끊긴 시간·1% 최저 판정 없음
           away: { has: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /게임 창을 내려 둔\(Alt\+Tab\) 때를 앞뒤로 넉넉히 잡아 [\d.]+초는 FPS·1% 최저·끊김 계산에서 뺐어요/, /Alt\+Tab 등으로 다른 창을 본 동안은 FPS·1% 최저·끊김·사용률·전력 계산에서 뺐어요\(그래프에는 그대로 나와요\)/, /CPU·그래픽 사용률과 그래픽 클럭\(처음·끝\), 그래픽 온도·전력 평균, 클럭 제한 시간도 게임 창이 맨 앞이던 때만으로 계산했어요/, /\n9[5-9]%\n그래픽 사용률/, /\n그래픽\n병목\n/, /확인 게임 화면이 1초 넘게 멈춤 1번 \(가장 길게 4\.9초\)\n[^\n]*1초 넘게 멈춘 때는 모두 게임 창을 내려 둔\(Alt\+Tab\) 때라 문제 아니에요/,
-            /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 1번 \(게임 창을 내려 둔 때 1번 포함\)/, /0:02\s+4\.9초\s+게임 창이 뒤에 있었음\(Alt\+Tab\)/], not: [/고칠 것 게임 화면이 1초 넘게 멈춤/, /멈춤 기록에서 같은 때 본 것/, /실측 FPS 데이터에 넣지 않았어요/, /끊긴 프레임이 전체 시간의/, /순간 프레임 급락/] },
+            /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 1번 \(게임 창을 내려 둔 때 1번 포함\)/, /0:02\s+4\.9초\s+게임 창이 뒤에 있었음\(맨 앞: 점검 프로그램 창\)/], not: [/고칠 것 게임 화면이 1초 넘게 멈춤/, /멈춤 기록에서 같은 때 본 것/, /실측 FPS 데이터에 넣지 않았어요/, /끊긴 프레임이 전체 시간의/, /순간 프레임 급락/] },
           // 창 모드 게임이 다른 창 동안 20fps 로 계속 그린 프레임은 빼고 계산 → 프레임 급락·끊김 판정 없음, 실측 FPS 데이터에 넣음
           awaybg: { has: [/측정 중 \d+초 동안 게임 창이 맨 앞에 없었음/, /멈춤 기록 — 게임 화면이 0\.2초 넘게 멈춘 때 0번\n/, /측정하는 동안 게임 화면이 0\.2초 넘게 멈춘 적이 없어요/, /게임 창을 내려 둔\(Alt\+Tab\) 때를 앞뒤로 넉넉히 잡아 [\d.]+초는 FPS·1% 최저·끊김 계산에서 뺐어요/, /Alt\+Tab 등으로 다른 창을 본 동안은 FPS·1% 최저·끊김·사용률·전력 계산에서 뺐어요\(그래프에는 그대로 나와요\)/, /CPU·그래픽 사용률과 그래픽 클럭\(처음·끝\), 그래픽 온도·전력 평균, 클럭 제한 시간도 게임 창이 맨 앞이던 때만으로 계산했어요/, /\n9[5-9]%\n그래픽 사용률/, /\n그래픽\n병목\n/, /CPU 평균 \(바쁜 코어 92%\)/],
             not: [/순간 프레임 급락/, /끊긴 프레임이 전체 시간의/, /실측 FPS 데이터에 넣지 않았어요/, /게임 중 끊김 분당/, /멈춤 기록에서 같은 때 본 것/] },
@@ -766,6 +811,21 @@ const ok = (cond, msg) => { console.log((cond ? 'ok   ' : 'FAIL ') + msg); if (!
           if (!/7번/.test(li)) miss.push('좌석 7번');
           ok(!miss.length, '모의 결과 → 웹 앱 실전 테스트: ' + k + (miss.length ? ' — 안 맞음: ' + miss.join(' , ') : ''));
           await pg.context().close();
+        }
+        // 예전 판 웹 앱으로 저장한 결과(맨 앞 창 감시 전 - 저장할 때 정리해서 fgSw·fgBrief·fgApps·frz1Pop·awayPopS·멈춤의 fg·pop 이 없음)를 #game 으로 다시 열어도
+        //  상세 화면이 그려지고 시작 처리(서비스 워커 등록·window.__pcbang 등)가 끝까지 됨
+        if (codes.focus) {
+          const po = await (await browser.newContext()).newPage(); const oe = []; po.on('pageerror', e => { oe.push(e.message); errs.push('예전 판 저장 결과: ' + e.message); });
+          await po.goto(URL + '#game'); await po.waitForTimeout(150);
+          await po.evaluate(c => { document.querySelector('#gtPaste').value = c; document.querySelector('#gtImport').click(); }, codes.focus); await po.waitForTimeout(250);
+          const d0 = await po.innerText('#gtDetail');
+          await po.evaluate(() => { const key = 'pcbang_games_v1'; const gs = JSON.parse(localStorage.getItem(key) || '[]'); gs.forEach(g => { ['fgSw', 'fgBrief', 'fgApps', 'frz1Pop', 'awayPopS'].forEach(f => { delete g[f]; }); (g.frz || []).forEach(z => { delete z.fg; delete z.pop; }); }); localStorage.setItem(key, JSON.stringify(gs)); });
+          await po.reload(); await po.waitForTimeout(300);
+          const d1 = await po.innerText('#gtDetail'), api = await po.evaluate(() => typeof window.__pcbang);
+          const o1 = /다른 프로그램 창이 잠깐 게임 창 앞에 온 때예요/.test(d0) && /KakaoTalk 2번 1\.6초/.test(d0);
+          const o2 = !oe.length && d1.length > 100 && /멈춤 기록/.test(d1) && !/게임 창 대신 맨 앞에 온 프로그램|맨 앞: |잠깐 앞에 옴/.test(d1) && api === 'object';
+          ok(o1 && o2, '예전 판으로 저장한 결과(맨 앞 창 감시 값 없음)도 #game 에서 열림 (' + (o1 ? '' : '새 결과 문구 안 맞음 | ') + (o2 ? '' : '오류 ' + oe.join(';') + ' · 상세 ' + d1.length + '자 · __pcbang ' + api + ' | ') + 'ok)');
+          await po.context().close();
         }
         // 예전 점검 프로그램 결과는 게이트웨이가 핑에 답하지 않아도(핑 차단) 멈춤마다 '게이트웨이 핑 손실'(원인·그때 상태)을 붙였음 → 웹 앱이 그릴 때 뺌.
         // 게이트웨이가 핑에 답한 측정의 손실은 그대로
